@@ -1,0 +1,48 @@
+name: Course assistant checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  unit-and-build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Package clean Windows app with offline speech and public demo
+        if: runner.os == 'Windows'
+        run: python tools/package_release.py --with-speech --output keji-windows-x64.zip
+      - name: Publish downloadable Windows package
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: keji-windows-x64
+          path: keji-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+  browser-flow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:e2e
