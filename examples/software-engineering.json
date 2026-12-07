@@ -1,0 +1,29 @@
+{
+  "course": {
+    "id": "example-software-engineering",
+    "name": "软件工程演示课程（合成示例）"
+  },
+  "materials": [
+    {
+      "title": "示例迭代说明",
+      "category": "课程说明",
+      "content": "此合成资料用于演示预览、导入、检索和查看来源。再次导入同一份资料可以观察去重结果。",
+      "source": {
+        "title": "合成课程公告",
+        "url": "https://example.org/keji/iteration",
+        "locator": "演示公告第一段"
+      }
+    }
+  ],
+  "deadlines": [
+    {
+      "title": "示例迭代验收",
+      "due": "2026-11-20T18:00:00+08:00",
+      "source": {
+        "title": "合成验收安排",
+        "url": "https://example.org/keji/iteration",
+        "locator": "演示公告第二段"
+      }
+    }
+  ]
+}
