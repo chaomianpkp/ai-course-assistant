@@ -76,14 +76,14 @@
 
 ## 2026-11-11 第二阶段实际落地
 
-本地实现采用Python标准库HTTP服务与SQLite；Chrome导入助手从教学网采集，另保留手动文字/JSON输入。校验和仓储分离，接口包括POST /api/blackboard/imports、GET /api/catalog、POST /api/imports、GET历史和PATCH截止完成状态。原文中的CLI智能体、生成任务和PATCH草稿审核仍是后续设计，当前未实现。细节见docs/stage2/analysis-design.md。
+本地实现采用Python标准库HTTP服务与SQLite；Chrome导入助手从教学网采集，另保留手动文字/JSON输入。校验和仓储分离，接口包括POST /api/blackboard/imports、GET /api/catalog、POST /api/imports、GET历史和PATCH截止完成状态。原文中的CLI智能体、生成任务和PATCH草稿审核仍是后续设计，当前未实现。细节见 [第二阶段分析设计](stage2/analysis-design.md)。
 
 ## 教学网导入补齐
 
-新增Chrome activeTab采集助手，发现并GET读取当前课程的通知、作业、课件目录，解析后供用户预览。通过本机临时连接码调用POST /api/blackboard/imports，校验同课程与三栏目覆盖后进入原事务。Cookie不离开浏览器，附件仅记录名称/链接。详见docs/stage2/blackboard-import.md，更新此前仅手动导入的范围说明。
+新增Chrome activeTab采集助手，发现并GET读取当前课程的通知、作业、课件目录，解析后供用户预览。通过本机临时连接码调用POST /api/blackboard/imports，校验同课程与三栏目覆盖后进入原事务。Cookie不离开浏览器，附件仅记录名称/链接。详见 [教学网导入](stage2/blackboard-import.md)，更新此前仅手动导入的范围说明。
 
 ## 2026-11-18 第三阶段实际实现
 
-回放已从预设原型升级为 SRT/VTT 字幕导入、持久化后台任务、原文摘录或可配置模型摘要、来源时间定位、历史版本和确认学习任务。前端按真实课程查询；旧回放原型迁移到 /demo/replay。具体结构与接口见 docs/stage3/api.md。通用 CLI 智能体与音视频自动转写仍未实现；本次用户选择先使用本地摘要、稍后接入真实模型。
+回放已从预设原型升级为 SRT/VTT 字幕导入、持久化后台任务、原文摘录或可配置模型摘要、来源时间定位、历史版本和确认学习任务。前端按真实课程查询；旧回放原型迁移到 /demo/replay。具体结构与接口见 [第三阶段接口](stage3/api.md)。通用 CLI 智能体与音视频自动转写仍未实现；本次用户选择先使用本地摘要、稍后接入真实模型。
 
-按后续要求增加 /settings/ai：可在网页填写 API 地址、模型和密钥，查询模型列表、测试合成摘要、保存或停用；Python 后端保存配置并完成模型请求。已提交任务捕获原配置，新设置仅影响新任务。保留 KEJI_AI 环境变量兼容。真实服务商连通性和语义质量仍需配置后验收，第二阶段衔接核查见 docs/stage3/stage2-alignment.md。
+按后续要求增加 /settings/ai：可在网页填写 API 地址、模型和密钥，查询模型列表、测试合成摘要、保存或停用；Python 后端保存配置并完成模型请求。已提交任务捕获原配置，新设置仅影响新任务。保留 KEJI_AI 环境变量兼容。真实服务商连通性和语义质量仍需配置后验收，第二阶段衔接核查见 [阶段衔接核查](stage3/stage2-alignment.md)。

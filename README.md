@@ -88,6 +88,21 @@ python tools/backup.py
 
 已安装 Edge 时可设置 `KEJI_BROWSER_CHANNEL=msedge` 后直接执行端到端测试，不需下载 Chromium。测试使用 8766 端口及 `.runtime/` 内独立数据库，报告与截图写入 `test-results/`。备份通过 SQLite Backup API 完成，可在服务运行时执行；恢复时停止服务，保留原库，将备份复制为数据库路径后重启。
 
+## 文档
+
+根目录保留入口和日常协作。跨模块说明在 `docs/`。阶段提交材料仍在 `docs/stage2/`、`docs/stage3/`，不并入上面几份长期文档。
+
+| 文档 | 内容 |
+| --- | --- |
+| [架构说明](docs/architecture.md) | 四层职责、五个功能的做法、接口和已落地范围 |
+| [功能说明](docs/features.md) | 学生在页面上能做什么 |
+| [协作流程](docs/workflow.md) | 需求、Project、Milestone 和发布 |
+| [贡献指南](CONTRIBUTING.md) | 分支、PR、文档怎么建、AI 怎么用 |
+| [Agent 要求](AGENTS.md) | AI 阅读顺序和执行边界 |
+| [阶段计划](docs/gantt-tasks.md) | 课程阶段日期；执行情况以阶段进度文档为准 |
+| [第二阶段材料](docs/stage2/README.md) | 采集、分析设计和当时的验收 |
+| [第三阶段交接](docs/stage3/README.md) | 当前接口、运行教程和验证 |
+
 ## 代码位置
 
 |路径|作用|

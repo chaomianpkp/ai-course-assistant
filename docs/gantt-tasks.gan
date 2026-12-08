@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="UTF-8"?><project name="课迹开发计划" company="" webLink="" view-date="2026-10-25" view-index="0" gantt-divider-location="569" resource-divider-location="300" version="3.3.3322" locale="zh_CN">
+    <description><![CDATA[按 gantt-tasks.md 的开始/结束日期生成。日历日计工期（周末也算）。里程碑工期为 0，插在对应阶段。]]></description>
+    <view zooming-state="default:6" id="gantt-chart">
+        <field id="tpd3" name="名称" width="263" order="0"/>
+        <field id="tpd4" name="开始日期" width="103" order="1"/>
+        <field id="tpd5" name="结束日期" width="103" order="2"/>
+        <field id="tpd7" name="完成" width="84" order="3"/>
+        <option id="filter.completedTasks" value="false"/>
+        <option id="filter.dueTodayTasks" value="false"/>
+        <option id="filter.overdueTasks" value="false"/>
+        <option id="filter.inProgressTodayTasks" value="false"/>
+    </view>
+    <view id="resource-table">
+        <field id="0" name="名称" width="158" order="0"/>
+        <field id="1" name="默认角色" width="138" order="1"/>
+    </view>
+    <!-- -->
+    <calendars>
+        <day-types>
+            <day-type id="0"/>
+            <day-type id="1"/>
+            <default-week id="1" name="default" sun="0" mon="0" tue="0" wed="0" thu="0" fri="0" sat="0"/>
+            <only-show-weekends value="false"/>
+            <overriden-day-types/>
+            <days/>
+        </day-types>
+    </calendars>
+    <tasks empty-milestones="true">
+        <taskproperties>
+            <taskproperty id="tpd0" name="type" type="default" valuetype="icon"/>
+            <taskproperty id="tpd1" name="priority" type="default" valuetype="icon"/>
+            <taskproperty id="tpd2" name="info" type="default" valuetype="icon"/>
+            <taskproperty id="tpd3" name="name" type="default" valuetype="text"/>
+            <taskproperty id="tpd4" name="begindate" type="default" valuetype="date"/>
+            <taskproperty id="tpd5" name="enddate" type="default" valuetype="date"/>
+            <taskproperty id="tpd6" name="duration" type="default" valuetype="int"/>
+            <taskproperty id="tpd7" name="completion" type="default" valuetype="int"/>
+            <taskproperty id="tpd8" name="coordinator" type="default" valuetype="text"/>
+            <taskproperty id="tpd9" name="predecessorsr" type="default" valuetype="text"/>
+            <taskproperty id="tpc0" name="Is done" type="custom" valuetype="boolean" defaultvalue="false">
+                <simple-select select="completion=100"/>
+            </taskproperty>
+        </taskproperties>
+        <task id="1" uid="8c5cbe1008be47f4a13ccf3a406bc4ef" name="阶段1 选题与文档" color="#5f8f73" meeting="false" start="2026-09-15" duration="31" complete="96" expand="true" cost-manual-value="0" cost-calculated="false">
+            <customproperty taskproperty-id="tpc0" value="false"/>
+            <task id="11" uid="514690c0eb5144b19dcfb517a4e2e08f" name="选题、可点击原型与阶段1课堂报告" color="#5f8f73" meeting="false" start="2026-09-15" duration="24" complete="100" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="true"/>
+            </task>
+            <task id="12" uid="6f31231051354888a27239aedfd302e6" name="阶段1课堂报告" color="#333333" meeting="true" start="2026-10-08" duration="0" complete="100" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="true"/>
+            </task>
+            <task id="13" uid="c35e711b8b38457d9b0f44c9083276c9" name="阶段1文档：开发计划、需求说明书、界面稿、AI辅助开发计划" color="#5f8f73" meeting="false" start="2026-10-14" duration="2" complete="50" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="14" uid="8606b56c56ac4483bd0376b95dbc89bd" name="阶段1文档提交" color="#333333" meeting="true" start="2026-10-15" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+        </task>
+        <task id="2" uid="f87c0cd23705496b93ac9ec000ed988e" name="阶段2 约定、分析与收集" color="#3d7ea6" meeting="false" start="2026-10-16" duration="35" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+            <customproperty taskproperty-id="tpc0" value="false"/>
+            <task id="21" uid="712b2dcfdfe34108baeb3d4dff52afee" name="定稿技能入口与接口约定" color="#3d7ea6" meeting="false" start="2026-10-16" duration="8" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="22" uid="1b66c96014c74e8e98d1fa29f585ddca" name="课程信息收集、作业辅导的面向对象分析与设计" color="#3d7ea6" meeting="false" start="2026-10-16" duration="21" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="23" uid="705474ce01e0495d9f85ebad3e2c557f" name="材料层：一门课的课表、截止、课件，带来源和稳定id" color="#3d7ea6" meeting="false" start="2026-10-16" duration="21" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="24" uid="3708c06044024557ba2ebaddd03c8264" name="调用层GET；看板和资料页改为读上述材料" color="#3d7ea6" meeting="false" start="2026-11-06" duration="7" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="25" uid="a464d18f232c44abbfa167b7ee7b16d4" name="阶段2课堂报告：一门课的资料出现在看板和资料页" color="#333333" meeting="true" start="2026-11-12" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="26" uid="5e7fc0ffac954bf4b5d4274b5600e521" name="阶段2文档收尾：分析设计、甘特执行情况、AI使用报告" color="#3d7ea6" meeting="false" start="2026-11-13" duration="7" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+        </task>
+        <task id="3" uid="a3041f6c08364f49be543609977c1d4b" name="阶段3 回放与POST" color="#b0893e" meeting="false" start="2026-11-13" duration="14" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+            <customproperty taskproperty-id="tpc0" value="false"/>
+            <task id="31" uid="a2e90cf3629e4dff96207164029ccc80" name="已有课程回放处理技能调研" color="#b0893e" meeting="false" start="2026-11-13" duration="2" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="32" uid="cae9babbeb1c4be5a614ca1f8cf91e9a" name="回放技能：转写、摘要、时间点，并追加一条学习任务" color="#b0893e" meeting="false" start="2026-11-13" duration="6" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="33" uid="cfd1052715fb4f20a067ac0be50af105" name="调用层POST；回放页整理并回到看板" color="#b0893e" meeting="false" start="2026-11-13" duration="7" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="34" uid="c769c26965b741148a29e0c7641708e0" name="阶段3课堂报告（看板、收集、回放）；同日交阶段2文档" color="#333333" meeting="true" start="2026-11-19" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="35" uid="478d809eb32e4203a015790f17ce303b" name="阶段3文档：甘特、backlog、开发阶段AI说明" color="#b0893e" meeting="false" start="2026-11-24" duration="3" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="36" uid="419e06a2490e4d379a93dd2408aa2f47" name="阶段3文档提交" color="#333333" meeting="true" start="2026-11-26" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+        </task>
+        <task id="4" uid="299fc3dfacd243c1971083e39da0b4f7" name="阶段4 作业、提交与测试" color="#8a6a4f" meeting="false" start="2026-11-20" duration="28" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+            <customproperty taskproperty-id="tpc0" value="false"/>
+            <task id="41" uid="c2df02e0c4cb48dab8c1a0f558a7bd41" name="作业技能：分段草稿或缺口说明" color="#8a6a4f" meeting="false" start="2026-11-20" duration="14" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="42" uid="a59e5b13605249578472a842eac0811e" name="作业页展示两种结果；PATCH确认草稿；看板勾选" color="#8a6a4f" meeting="false" start="2026-11-27" duration="11" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="43" uid="986cb446e6bf48adbf50bb83c7dbdaa7" name="作业提交：确认后POST交到教学网" color="#8a6a4f" meeting="false" start="2026-12-04" duration="9" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="44" uid="65828c562e5743a2905c9bc7b9c9432d" name="测试分析，回归看板、资料、回放" color="#8a6a4f" meeting="false" start="2026-12-04" duration="7" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="45" uid="7a62255a73c54e1d8b8463d2c008d3e3" name="阶段4课堂报告（加上作业辅导）" color="#333333" meeting="true" start="2026-12-10" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="46" uid="6d0580324105470dba55c1fe833d5a9f" name="阶段4文档：测试分析报告、测试阶段AI说明" color="#8a6a4f" meeting="false" start="2026-12-15" duration="3" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="47" uid="c4640da92af44c20ab776c721b0ee8bd" name="阶段4文档提交" color="#333333" meeting="true" start="2026-12-17" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+        </task>
+        <task id="5" uid="bd3e1fd0d3cb4828a0fa34a314a37bb7" name="阶段5 备考、演示与收尾" color="#6d5b8a" meeting="false" start="2026-12-11" duration="18" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+            <customproperty taskproperty-id="tpc0" value="false"/>
+            <task id="51" uid="d8958b7927494f089afcdf32ededa334" name="备考技能：大纲、往年题讲解、模拟题" color="#6d5b8a" meeting="false" start="2026-12-11" duration="8" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="52" uid="6143f0cf6fd44f1499b87ed03625ec1c" name="备考页生成与展示；PATCH提交模拟答案" color="#6d5b8a" meeting="false" start="2026-12-15" duration="6" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="53" uid="a3dea9eea4564e3886db1d71d7afc466" name="一门课完整演示，并写部署说明" color="#6d5b8a" meeting="false" start="2026-12-18" duration="5" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="54" uid="fa938ddc435e4b5ea0856574077e35cb" name="阶段5课堂报告：五个功能演示" color="#333333" meeting="true" start="2026-12-22" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="55" uid="3fae108bab3846d88c2acf427895be51" name="项目开发总结，汇总全部材料并提交网盘" color="#6d5b8a" meeting="false" start="2026-12-24" duration="5" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="56" uid="8e2bcdee3632420eba6056a9e87fd4a3" name="阶段5文档提交" color="#333333" meeting="true" start="2026-12-27" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+            <task id="57" uid="1b8ee478d5ce46c9b7773f0110b50fcb" name="全部材料提交网盘" color="#333333" meeting="true" start="2026-12-28" duration="0" complete="0" expand="true" cost-manual-value="0" cost-calculated="false">
+                <customproperty taskproperty-id="tpc0" value="false"/>
+            </task>
+        </task>
+    </tasks>
+    <resources/>
+    <allocations/>
+    <vacations/>
+    <previous/>
+    <roles roleset-name="Default"/>
+</project>
