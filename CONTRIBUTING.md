@@ -212,7 +212,7 @@ AI 可以帮助整理任务、实现代码、定位问题、检查差异和起�
 
 在 AI 开发工具中打开本仓库，提供 Issue、工作分支、相关设计与接口、验收条件，以及预计修改的文档章节。
 
-要求工具先读根 [AGENTS.md](AGENTS.md)，再读 [CONTRIBUTING.md](CONTRIBUTING.md)。涉及流程时读 [docs/workflow.md](docs/workflow.md)，涉及架构时读 [docs/architecture.md](docs/architecture.md)，然后读本任务点名的模块文档。不同工具自动读取指令的方式不同，首次使用时在提示里明确写出要读的文件。
+要求工具先读根 [AGENTS.md](AGENTS.md)，再读 [CONTRIBUTING.md](CONTRIBUTING.md)。涉及流程时读 [docs/workflow.md](docs/workflow.md)，涉及架构时读 [docs/architecture.md](docs/architecture.md)，然后读本任务点名的模块文档。不同工具自动读取指令的方式不同，首次使用时在提示里明确写出要读的文件。各阶段可复制的提示词见 [AI 协作提示词](docs/ai-prompts.md)。
 
 需要操作 GitHub 时，连接已认证的账号或 GitHub CLI。AI 可以按模板起草或创建 Issue / PR。说「先起草」时，先在当前会话展示标题和正文，成员审核并明确同意后才写入 GitHub。测试记录使用实际结果。创建后核对链接与内容。
 

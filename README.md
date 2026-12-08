@@ -98,6 +98,7 @@ python tools/backup.py
 | [功能说明](docs/features.md) | 学生在页面上能做什么 |
 | [协作流程](docs/workflow.md) | 需求、Project、Milestone 和发布 |
 | [贡献指南](CONTRIBUTING.md) | 分支、PR、文档怎么建、AI 怎么用 |
+| [AI 协作提示词](docs/ai-prompts.md) | 各阶段怎样把任务材料拼成提示词 |
 | [Agent 要求](AGENTS.md) | AI 阅读顺序和执行边界 |
 | [阶段计划](docs/gantt-tasks.md) | 课程阶段日期；执行情况以阶段进度文档为准 |
 | [第二阶段材料](docs/stage2/README.md) | 采集、分析设计和当时的验收 |

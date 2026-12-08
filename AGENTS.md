@@ -16,7 +16,7 @@
 ## 阅读顺序
 
 - 开始工作前阅读 README.md、本文件和 CONTRIBUTING.md，遵循其中的工程、文档协作和人机分工约定。
-- 涉及需求、分工、Project、Milestone 或发布时阅读 docs/workflow.md。
+- 涉及需求、分工、Project、Milestone 或发布时阅读 docs/workflow.md。成员按阶段组装提示词的说法在 docs/ai-prompts.md，执行时仍以本文件的授权边界为准。
 - 涉及模块边界、数据流和技术路线时阅读 docs/architecture.md。产品功能见 docs/features.md。
 - 仓库里若已有接口、测试或部署说明，涉及相应工作时再读那份文档。没有的入口不要编造，也不要预建空文件来凑阅读清单。
 - 修改某个目录时阅读该目录已有 README 和 AGENTS.md；修改复杂模块时阅读该模块已有说明。

@@ -134,7 +134,7 @@ Draft 不能合并。Ready for review 表示可以开始正式评审。Approve �
 
 完整解决并满足验收条件时，正文写 `Closes #12`。合并到默认分支后，GitHub 可以自动关闭该 Issue。部分完成或仍需合并后验收时写 `Refs #12`。从 Issue 创建的分支可能让 PR 自动关联关闭。需要留到验收后再关时，去掉相应的关闭关联，正文保留引用。
 
-Issue 和 PR 的表单可以由 AI 按模板起草。成员确认范围和真实验证结果后，再让 AI 创建。见 [CONTRIBUTING.md](../CONTRIBUTING.md#准备上下文)。
+Issue 和 PR 的表单可以由 AI 按模板起草。成员确认范围和真实验证结果后，再让 AI 创建。各阶段提示词见 [AI 协作提示词](ai-prompts.md)，上下文要求见 [CONTRIBUTING.md](../CONTRIBUTING.md#准备上下文)。
 
 ## 6. 测试、评审与修改
 
