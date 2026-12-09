@@ -95,7 +95,7 @@ GuidanceWorker为主动对象，有自己的任务执行流程。Course、Materi
 
 浏览器导入助手依靠activeTab临时访问当前课程，collector只执行课程范围内的GET，parser确定性解析页面，popup展示预览并在确认后传入本机。连接码只在内存中；后端校验课程、三栏目计数和来源后才进入原事务。资料页事件经useCourseStore发起API请求。HTTP Handler只处理路由、协议及错误映射；CourseImport.parse负责确定性的输入规则；CourseRepository承担事务与持久化。看板状态修改成功后才更新本地副本。
 
-作业辅导采用Controller、ContextSelector、GuidanceWorker、DraftGenerator、ResultValidator和GuidanceRepository分工。生成器是可替换接口，确定性规则不交给模型决定。Worker只写候选结果，不写学生审核记录，不获得教学网账号与提交能力。后三类接口为计划，不伪装为已实现的生产能力。
+作业辅导采用Controller、ContextSelector、GuidanceWorker、DraftGenerator、ResultValidator和GuidanceRepository分工。生成器是可替换接口，确定性规则不交给模型决定。Worker在服务器进程内运行，只写候选结果，不写学生审核记录，不获得教学网账号与提交能力。后三类接口为计划，不伪装为已实现的生产能力。执行方式与回放相同，不另做一套外部程序。
 
 ![包图](diagrams/packages.png)
 

@@ -1,6 +1,6 @@
 # 第三阶段接口与架构
 
-前端沿用 Vue 3；Python 标准库 HTTP 服务负责本机边界与 JSON 校验；SQLite 保存课程、不可变字幕、摘要版本、生成任务和学习任务。调用层通过统一 `summarize(replay)` 接口使用本地摘录或后端模型服务。原架构中的通用 CLI 智能体没有启动，本次采用受控适配器；确认仍在网页端完成。
+前端沿用 Vue 3；Python 标准库 HTTP 服务负责本机边界与 JSON 校验；SQLite 保存课程、不可变字幕、摘要版本、生成任务和学习任务。调用层在服务器进程内通过统一 `summarize(replay)` 接口使用本地摘录或后端模型服务。确认仍在网页端完成。
 
 ```mermaid
 sequenceDiagram
