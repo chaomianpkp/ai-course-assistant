@@ -39,8 +39,6 @@ export async function testSpeechFlow(page, base, check) {
   const selectedId = () => new URL(page.url()).searchParams.get('id')
   const read = async id => (await page.request.get(base + '/api/replays/' + id)).json()
   const openForm = async () => { if (!(await form.evaluate(el => el.open))) await form.locator('summary').click() }
-  const formText = form.getByLabel('字幕内容（也可粘贴）')
-
   await check('sample video stays on the guide page and replay no longer links it from the sidebar', async () => {
     await page.goto(base + '/settings/ai')
     await page.getByRole('link', { name: '多模态使用教程与有声示例 →' }).click()
@@ -53,19 +51,20 @@ export async function testSpeechFlow(page, base, check) {
     await page.getByRole('link', { name: '打开回放整理 →' }).click()
     await expect(page.getByRole('button', { name: '多模态使用教程' })).toHaveCount(0)
     await openForm()
-    await expect(page.getByText('选择这节课的视频，或已有字幕。')).toBeVisible()
+    await expect(page.getByText('只提交这节课的视频')).toBeVisible()
+    assert.equal(await form.getByLabel('字幕内容（也可粘贴）').count(), 0)
+    assert.equal(await choice(form, '视频画面').count(), 0)
   })
 
   await check('an existing frame-only replay can transcribe, review and attach its original audio', async () => {
-    await openForm()
-    await choice(form, '视频画面').check()
-    await choice(form, '字幕').uncheck()
-    await form.getByLabel('取样上限（张）').fill('2')
-    await form.getByLabel('选择视频文件').setInputFiles(media)
-    await expect(form.locator('.video-samples img')).toHaveCount(2, { timeout: 30000 })
-    await form.getByLabel('回放标题').fill('有声音的旧回放')
-    await btn(form, '校验并预览视频来源').click()
-    await btn(form, '确认导入视频画面').click()
+    const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQL/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/AX//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/AX//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAY/Al//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2gAMAwEAAgADAAAAEB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==', 'base64')
+    await page.request.post(base + '/api/courses', { data: { id: 'speech-demo', name: '语音示例' } })
+    const created = await page.request.post(base + '/api/replays', { data: {
+      courseId: 'speech-demo', title: '有声音的旧回放', filename: 'old.mp4', sourceKind: 'video', durationSeconds: 8,
+      frames: [{ time: 1, jpeg: jpeg.toString('base64') }, { time: 3, jpeg: jpeg.toString('base64') }],
+    } })
+    assert.equal(created.ok(), true, await created.text())
+    await page.goto(base + '/replay?id=' + (await created.json()).id)
     await expect(detail.getByRole('heading', { name: '有声音的旧回放', exact: true })).toBeVisible()
     const original = selectedId()
     await expect(mode.locator('option[value="missing-captions"]')).toHaveJSProperty('disabled', true)
@@ -96,20 +95,17 @@ export async function testSpeechFlow(page, base, check) {
     await expect(detail.locator('.citation-buttons').first().getByRole('button')).toHaveCount(2)
   })
 
-  await check('subtitle-only import reports silence and saves reviewed speech as subtitles', async () => {
+  await check('video import reports silence and saves the generated transcript', async () => {
     await openForm()
-    await choice(form, '视频画面').uncheck()
-    await choice(form, '字幕').check()
-    await form.getByLabel('字幕来源').selectOption('speech')
-    const file = form.getByLabel('选择含声音的视频或音频')
+    const file = form.getByLabel('选择视频文件')
     await file.setInputFiles(silentWav())
     await btn(form, '从视频声音生成字幕').click()
     await expect(form.getByRole('alert')).toContainText('没有识别到人声')
-    await expect(formText).toHaveValue('')
+    await expect(form.locator('.caption-preview')).toHaveCount(0)
     await expect(btn(form, '校验并预览字幕')).toBeDisabled()
     await file.setInputFiles(media)
     await btn(form, '从视频声音生成字幕').click()
-    await expect(formText).toHaveValue(/字幕/, { timeout: 90000 })
+    await expect(form.locator('.caption-preview')).toContainText('字幕', { timeout: 90000 })
     await form.getByLabel('回放标题').fill('单独从声音生成的字幕')
     await btn(form, '校验并预览字幕').click()
     await btn(form, '确认导入字幕').click()
@@ -118,31 +114,13 @@ export async function testSpeechFlow(page, base, check) {
     assert.ok((await read(selectedId())).cues.every(c => c.kind !== 'frame'))
   })
 
-  await check('one file supplies both sources and reselecting its range invalidates the prior transcript', async () => {
+  await check('choosing another video clears the transcript already generated', async () => {
     await openForm()
-    await choice(form, '视频画面').check()
-    await expect(form.getByText(/使用已选文件/)).toBeVisible()
-    await form.getByLabel('开始时间（秒）').fill('0.5')
-    await form.getByLabel('结束时间（秒）').fill('7')
-    await form.getByLabel('取样上限（张）').fill('2')
-    await btn(form, '按当前设置提取画面').click()
-    await expect(form.locator('.video-samples img')).toHaveCount(2, { timeout: 30000 })
+    await form.getByLabel('选择视频文件').setInputFiles(media)
     await btn(form, '从视频声音生成字幕').click()
-    await expect(formText).toHaveValue(/字幕/, { timeout: 90000 })
-    await form.getByLabel('开始时间（秒）').fill('0.7')
-    await expect(formText).toHaveValue('')
-    await expect(btn(form, '校验并预览视频来源')).toBeDisabled()
-    await btn(form, '按当前设置提取画面').click()
-    await expect(form.locator('.video-samples img')).toHaveCount(2)
-    await btn(form, '从视频声音生成字幕').click()
-    await expect(formText).toHaveValue(/字幕/, { timeout: 90000 })
-    await form.getByLabel('回放标题').fill('直接联合导入')
-    await btn(form, '校验并预览视频来源').click()
-    await btn(form, '确认导入画面与字幕').click()
-    await expect(detail.getByRole('heading', { name: '直接联合导入', exact: true })).toBeVisible()
-    const cues = (await read(selectedId())).cues
-    const subtitles = cues.filter(c => c.kind !== 'frame')
-    assert.ok(subtitles.length && subtitles.every(c => c.start >= .7 && c.end <= 7))
-    assert.equal(cues.filter(c => c.kind === 'frame').length, 2)
+    await expect(form.locator('.caption-preview')).toContainText('字幕', { timeout: 90000 })
+    await form.getByLabel('选择视频文件').setInputFiles(silentWav())
+    await expect(form.locator('.caption-preview')).toHaveCount(0)
+    await expect(btn(form, '校验并预览字幕')).toBeDisabled()
   })
 }

@@ -46,7 +46,7 @@ sequenceDiagram
 |GET|`/api/replays/:id`|字幕、最新摘要、版本元数据、最后任务与已确认任务 ID|
 |POST|`/api/replays/merge`|`{replayIds,courseId,title?}` 将至少两条记录联合保存。相同课程和同一组原始记录返回同一个 ID|
 |GET|`/api/replays/:id/frames/:frameId`|返回引用的原始 JPEG。合并记录也支持使用合并后分配的画面 ID|
-|POST|`/api/replays/:id/jobs`|`{provider,modalities?}`。来源为 `frame`、`subtitle` 的非空子集，省略时使用全部。相同请求复用运行中的任务，改变来源或方式返回 409|
+|POST|`/api/replays/:id/jobs`|`{provider,modalities?,materialFile?}`。来源为 `frame`、`subtitle` 的非空子集，省略时使用全部。`materialFile` 为 `{recordId,fileId}`，指向本课程已保存的课件。相同请求复用运行中的任务，改变来源、课件或方式返回 409|
 |GET|`/api/jobs/:id`|`queued/running/succeeded/failed`、错误码、结果版本|
 |GET|`/api/replays/:id/versions/:version`|历史摘要及当时的引用|
 |PATCH|`/api/replays/:id/summary`|`{baseVersion,chapters}`；新建人工编辑版本，旧版本冲突返回 409|
@@ -58,7 +58,11 @@ sequenceDiagram
 
 视频导入使用 `sourceKind: "video"`、实际时长 `durationSeconds` 以及 `frames: [{time,jpeg}]`。每条视频允许 1 至 24 张 JPEG。可带 `sampling: {mode,start,end,limit,interval?}`，时间单位为秒，范围左闭右开。`uniform` 为均匀取样，`interval` 为固定间隔。附带字幕时填写 `captionFilename` 与 `content`，只收入与所选时段重叠的原始字幕。
 
-模型返回 `chapters:[{title,summary,cueIds,pointKey?}]`，1 至 12 个知识点，每点可引用 1 至 20 条实际输入。`pointKey` 表示语义相同的具体结论。服务端合并等价点的互补描述与引用，并从本次所选来源解析原文、图片和时间。联合回放的每条引用另含 `sourceReplayId` 与 `sourceCueId`，实际图片由原记录保存。新版本记录 `modalities`，人工编辑沿用原版本选材。模型返回未知或未选来源时，本次任务失败。
+模型返回 `chapters:[{title,summary,cueIds,pageIds?,pointKey?}]`，1 至 12 个知识点。`cueIds` 与 `pageIds` 合计 1 至 20 个，且都必须来自这次输入。`pointKey` 表示语义相同的具体结论。服务端合并等价点的互补描述与引用，并从本次所选字幕或画面解析原文、图片和时间。`pageIds` 只能是该课件已记录页数对应的 `p1`、`p2` 这类编号；服务端据此填写页码和文件名，不把模型写的句子当作课件原文。未附课件时不能返回 `pageIds`。联合回放的每条字幕引用另含 `sourceReplayId` 与 `sourceCueId`，实际图片由原记录保存。新版本记录 `modalities`，人工编辑沿用原版本选材。模型返回未知或未选来源时，本次任务失败。
+
+指定 `materialFile` 时，模型请求在字幕之外附上该文件的全部字节（OpenAI 兼容消息里的 `file.file_data`），不改用抽取出的页文本。单文件不超过 32MB，更大则这次整理失败，文件仍留在资料目录，也不改用本地摘录。本地原文摘录不接受课件。页数来自保存文件时记下的页数；PDF 只有页数、没有页文本，仍然可以按页编号引用。
+
+新的页面导入只提交视频，由页面转成字幕后再按现有字幕对象保存。不再从新导入接收手写字幕或画面取样。已保存的画面回放和字幕记录仍可读取；画面整理仍使用 `frameIds`。
 
 ### 语音转字幕与补充来源
 

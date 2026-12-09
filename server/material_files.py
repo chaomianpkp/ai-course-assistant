@@ -15,6 +15,7 @@ from server.domain import ValidationError, source_of
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_COURSE_BYTES = 200 * 1024 * 1024
+MODEL_FILE_BYTES = 32 * 1024 * 1024
 SUFFIXES = {'.pdf', '.ppt', '.pptx', '.doc', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.zip'}
 MEDIA_TYPES = {
     '.pdf': 'application/pdf', '.ppt': 'application/vnd.ms-powerpoint',
@@ -153,6 +154,18 @@ class MaterialStore:
         if not path.is_file():
             raise KeyError('该文件不在当前资料目录中，可能仍留在更换前的文件夹')
         return path, row['media_type'], row['filename']
+
+    def read_for_course(self, record_id, file_id, course_id):
+        """Return one saved courseware file for a replay of the same course."""
+        row = self._file_row(record_id, file_id)
+        if self._material(record_id)['courseId'] != course_id:
+            raise ValidationError('课件不属于这节回放的课程')
+        path, media_type, filename = self.open_file(record_id, file_id)
+        data = path.read_bytes()
+        if len(data) > MODEL_FILE_BYTES:
+            raise ValidationError('课件超过 32MB，无法整份发给模型。文件仍留在资料目录。')
+        return {'recordId': record_id, 'fileId': file_id, 'filename': filename,
+                'mediaType': media_type, 'pageCount': row['page_count'], 'data': data}
 
     def _material(self, record_id):
         with closing(self.connect()) as db:

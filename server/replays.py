@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 import threading
 import uuid
 
@@ -51,8 +52,11 @@ class ReplayRepository:
                     data TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
             ''')
             db.execute('BEGIN IMMEDIATE')
-            if 'modalities' not in {row['name'] for row in db.execute('PRAGMA table_info(replay_jobs)')}:
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(replay_jobs)')}
+            if 'modalities' not in columns:
                 db.execute('ALTER TABLE replay_jobs ADD COLUMN modalities TEXT')
+            if 'material_file' not in columns:
+                db.execute('ALTER TABLE replay_jobs ADD COLUMN material_file TEXT')
 
     def import_replay(self, body):
         replay = parse_replay(body)
@@ -161,7 +165,8 @@ class ReplayRepository:
         return {'id': row['id'], 'replayId': row['replay_id'], 'provider': row['provider'],
                 'status': row['status'], 'error': row['error'], 'errorCode': row['error_code'],
                 'resultVersion': row['result_version'], 'createdAt': row['created_at'], 'updatedAt': row['updated_at'],
-                'modalities': json.loads(row['modalities']) if row['modalities'] else None}
+                'modalities': json.loads(row['modalities']) if row['modalities'] else None,
+                'materialFile': json.loads(row['material_file']) if row['material_file'] else None}
 
     def get(self, replay_id):
         with closing(self.courses.connect()) as db:
@@ -189,22 +194,27 @@ class ReplayRepository:
             db.execute("UPDATE replay_jobs SET status='failed', error=?, error_code='INTERRUPTED', updated_at=? WHERE status IN ('queued','running')",
                        ('服务上次退出时任务未完成，请手动重试；已有摘要已保留。', now()))
 
-    def create_job(self, replay_id, provider, capacity, modalities=None):
+    def create_job(self, replay_id, provider, capacity, modalities=None, material=None):
         with closing(self.courses.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT id FROM replays WHERE id=?', (replay_id,)).fetchone():
                 raise KeyError('回放不存在')
             active = db.execute("SELECT * FROM replay_jobs WHERE replay_id=? AND status IN ('queued','running')", (replay_id,)).fetchone()
             if active:
-                if active['provider'] != provider or (active['modalities'] and json.loads(active['modalities']) != modalities):
+                active_material = json.loads(active['material_file']) if active['material_file'] else None
+                if (active['provider'] != provider
+                        or (active['modalities'] and json.loads(active['modalities']) != modalities)
+                        or active_material != material):
                     raise ConflictError('这条回放正按其他来源或整理方式处理，请等待任务完成')
                 return self._job(active), False
             total = db.execute("SELECT COUNT(*) FROM replay_jobs WHERE status IN ('queued','running')").fetchone()[0]
             if total >= capacity:
                 raise QueueFullError('处理队列已满，请等待现有任务完成后再试')
             job_id, timestamp = uuid.uuid4().hex, now()
-            db.execute('INSERT INTO replay_jobs (id,replay_id,provider,status,created_at,updated_at,modalities) VALUES (?,?,?,?,?,?,?)',
-                       (job_id, replay_id, provider, 'queued', timestamp, timestamp, json.dumps(modalities) if modalities else None))
+            db.execute('INSERT INTO replay_jobs (id,replay_id,provider,status,created_at,updated_at,modalities,material_file) VALUES (?,?,?,?,?,?,?,?)',
+                       (job_id, replay_id, provider, 'queued', timestamp, timestamp,
+                        json.dumps(modalities) if modalities else None,
+                        json.dumps(material) if material else None))
             row = db.execute('SELECT * FROM replay_jobs WHERE id=?', (job_id,)).fetchone()
             return self._job(row), True
 
@@ -223,16 +233,22 @@ class ReplayRepository:
         with closing(self.courses.connect()) as db, db:
             db.execute("UPDATE replay_jobs SET status='failed',error=?,error_code=?,updated_at=? WHERE id=?", (message, code, now(), job_id))
 
-    def save_result(self, replay_id, result, provider, job_id=None, expected_version=None, modalities=None):
+    def save_result(self, replay_id, result, provider, job_id=None, expected_version=None, modalities=None, pages=None):
         replay = self.get(replay_id)
         if expected_version is not None:
             if not replay['result'] or expected_version != replay['result']['version']:
                 raise ConflictError('摘要已有新版本，请先刷新再编辑；本次编辑尚未保存')
             modalities = replay['result'].get('modalities')
+            pages, seen = [], set()
+            for chapter in replay['result']['chapters']:
+                for page in chapter.get('pages') or []:
+                    if page['id'] not in seen:
+                        seen.add(page['id'])
+                        pages.append(page)
         modalities = selected_modalities(replay['cues'], modalities)
         cues = [cue for cue in replay['cues'] if cue_modality(cue) in modalities]
         result = validate_summary(result, cues, deduplicate=provider != 'manual',
-                                  max_citations=240 if provider == 'manual' else 20)
+                                  max_citations=240 if provider == 'manual' else 20, pages=pages)
         result['modalities'] = modalities
         if 'frame' in modalities and not any(
                 cue.get('kind') == 'frame' for chapter in result['chapters'] for cue in chapter['citations']):
@@ -286,9 +302,29 @@ class ReplayRepository:
         return {'id': task_id, 'done': done}
 
 
+def material_choice(value):
+    if not value:
+        return None
+    if not isinstance(value, dict):
+        raise ValidationError('请选择已保存的课件文件')
+    record_id, file_id = value.get('recordId'), value.get('fileId')
+    if not all(isinstance(item, str) and re.fullmatch(r'[a-f0-9]{24}', item) for item in (record_id, file_id)):
+        raise ValidationError('请选择已保存的课件文件')
+    return {'recordId': record_id, 'fileId': file_id}
+
+
+def courseware_pages(material):
+    count = material.get('pageCount') or 0
+    if not isinstance(count, int) or count < 1:
+        return []
+    base = {'fileId': material['fileId'], 'recordId': material['recordId'], 'filename': material['filename']}
+    return [{**base, 'id': f'p{number}', 'page': number} for number in range(1, count + 1)]
+
+
 class ReplayService:
     def __init__(self, repository, ai=None, workers=5, queue_size=20):
         self.repository = repository
+        self.materials = None
         self.providers = {'local': ExtractiveSummarizer()}
         if ai:
             self.providers['ai'] = ai
@@ -310,14 +346,22 @@ class ReplayService:
             else:
                 self.providers.pop('ai', None)
 
-    def submit(self, replay_id, provider, modalities=None):
+    def submit(self, replay_id, provider, modalities=None, material=None):
+        material = material_choice(material)
         with self.lock:
             if not isinstance(provider, str) or provider not in self.providers:
                 raise ValidationError('所选摘要服务未配置，请使用本地原文摘录或打开 AI 服务设置')
-            modalities = selected_modalities(self.repository.get(replay_id)['cues'], modalities)
+            replay = self.repository.get(replay_id)
+            modalities = selected_modalities(replay['cues'], modalities)
             if provider == 'local' and 'frame' in modalities:
                 raise ValidationError('视频画面整理需要配置支持图片输入的 AI 模型')
-            job, created = self.repository.create_job(replay_id, provider, self.capacity, modalities)
+            if provider == 'local' and material:
+                raise ValidationError('本地原文摘录只依据字幕，不会读取课件。请先配置模型，或取消所选课件。')
+            if material:
+                if not self.materials:
+                    raise ValidationError('课件文件不可用')
+                self.materials.read_for_course(material['recordId'], material['fileId'], replay['courseId'])
+            job, created = self.repository.create_job(replay_id, provider, self.capacity, modalities, material)
             if created:
                 # Pin the provider when accepted; later configuration changes only affect new jobs.
                 self.pool.submit(self._run, job, self.providers[provider])
@@ -328,10 +372,18 @@ class ReplayService:
             self.repository.running(job['id'])
             replay = self.repository.get(job['replayId'])
             replay['cues'] = [cue for cue in replay['cues'] if cue_modality(cue) in job['modalities']]
+            pages = None
+            if job.get('materialFile'):
+                material = self.materials.read_for_course(
+                    job['materialFile']['recordId'], job['materialFile']['fileId'], replay['courseId'])
+                pages = courseware_pages(material)
+                replay['_material'] = material
+                replay['_pages'] = pages
             if 'frame' in job['modalities']:
                 replay['_frames'] = self.repository.model_frames(replay)
             result = provider.summarize(replay)
-            self.repository.save_result(job['replayId'], result, job['provider'], job_id=job['id'], modalities=job['modalities'])
+            self.repository.save_result(job['replayId'], result, job['provider'], job_id=job['id'],
+                                        modalities=job['modalities'], pages=pages)
         except GenerationError as error:
             self.repository.fail(job['id'], error.code, str(error))
         except ValidationError as error:

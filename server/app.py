@@ -29,6 +29,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
     connector_key = secrets.token_hex(16)
     materials = MaterialStore(repository.path, ROOT)
     service = replay_service or ReplayService(ReplayRepository(repository))
+    service.materials = materials
     settings = ai_settings or AISettings(Path(repository.path).with_name('ai-config.json'), service)
     replays = service.repository
     speech = speech or LocalSpeech()
@@ -254,7 +255,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     if not isinstance(body, dict):
                         raise ValidationError('请求必须是 JSON 对象')
                     if match[2] == 'jobs':
-                        return self.json_response(202, service.submit(match[1], body.get('provider', 'local'), body.get('modalities')))
+                        return self.json_response(202, service.submit(match[1], body.get('provider', 'local'), body.get('modalities'), body.get('materialFile')))
                     return self.json_response(200, replays.confirm_task(match[1], body))
                 if endpoint not in ('/api/imports', '/api/blackboard/imports'):
                     return self.json_response(404, {'error': '接口不存在'})

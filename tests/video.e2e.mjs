@@ -67,14 +67,11 @@ try {
   const api = async endpoint => (await (await page.request.get(base + endpoint)).json())
   const selectedId = () => new URL(page.url()).searchParams.get('id')
   const openForm = async () => { if (!(await form.evaluate(el => el.open))) await form.locator('summary').click() }
-  const saveImport = async (title, visual) => {
-    await form.getByLabel('回放标题').fill(title)
-    await btn(form, visual ? '校验并预览视频来源' : '校验并预览字幕').click()
-    const includeCaptions = await choice(form, '字幕').isChecked()
-    const confirm = visual && includeCaptions ? '确认导入画面与字幕' : visual ? '确认导入视频画面' : '确认导入字幕'
-    await btn(form, confirm).click()
-    await expect(detail.getByRole('heading', { name: title, exact: true })).toBeVisible()
-    return selectedId()
+  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQL/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/AX//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/AX//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAY/Al//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2gAMAwEAAgADAAAAEB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==', 'base64')
+  const seed = async body => {
+    const response = await page.request.post(base + '/api/replays', { data: body })
+    assert.equal(response.ok(), true, await response.text())
+    return (await response.json()).id
   }
   const expectVersion = async version => {
     await expect(detail.getByLabel('摘要版本').locator('option', { hasText: `v${version} ·` })).toHaveCount(1, { timeout: 20000 })
@@ -83,32 +80,17 @@ try {
   let videoId, combinedId, textId, groupId, previewImages
   await page.goto(base + '/replay')
 
-  await check('range, interval, cap and stale-sample invalidation', async () => {
-    await choice(form, '字幕').uncheck()
-    await expect(btn(form, '校验并预览字幕')).toBeDisabled()
-    await choice(form, '视频画面').check()
-    await form.getByLabel('开始时间（秒）').fill('1')
-    await form.getByLabel('结束时间（秒）').fill('7')
-    await form.getByLabel('取样方式').selectOption('interval')
-    await form.getByLabel('取样间隔（秒）').fill('2')
-    await form.getByLabel('取样上限（张）').fill('2')
-    await form.getByLabel('选择视频文件').setInputFiles(file)
-    await expect(form.locator('figcaption')).toHaveText(['1 秒', '3 秒'], { timeout: 30000 })
-    await expect(form.getByRole('status')).toContainText('已达到数量上限')
-    await form.getByLabel('结束时间（秒）').fill('0.5')
-    await expect(form.locator('.video-samples img')).toHaveCount(0)
-    await btn(form, '按当前设置提取画面').click()
-    await expect(form.getByRole('alert')).toContainText('取样范围')
-    await expect(btn(form, '校验并预览视频来源')).toBeDisabled()
-    await form.getByLabel('结束时间（秒）').fill('7')
-    await btn(form, '按当前设置提取画面').click()
-    await expect(form.locator('figcaption')).toHaveText(['1 秒', '3 秒'])
-    previewImages = await form.locator('.video-samples img').evaluateAll(nodes => nodes.map(n => n.src))
+  await check('new import does not sample frames or accept pasted subtitles', async () => {
+    await openForm()
+    assert.equal(await choice(form, '视频画面').count(), 0)
+    assert.equal(await form.getByLabel('字幕内容（也可粘贴）').count(), 0)
+    await expect(form.getByLabel('选择视频文件')).toBeVisible()
+    previewImages = ['data:image/jpeg;base64,' + jpeg.toString('base64')]
   })
   await check('video-only summary attaches the exact source image', async () => {
-    await form.getByLabel('课程编号').fill('demo')
-    await form.getByLabel('课程名称').fill('示例')
-    videoId = await saveImport('单独的画面', true)
+    await page.request.post(base + '/api/courses', { data: { id: 'demo', name: '示例' } })
+    videoId = await seed({ courseId: 'demo', title: '单独的画面', filename: 'demo.mp4', sourceKind: 'video', durationSeconds: 8, frames: [{ time: 1.625, jpeg: jpeg.toString('base64') }] })
+    await page.goto(base + '/replay?id=' + videoId)
     await btn(detail, '生成摘要').click()
     await expectVersion(1)
     assert.deepEqual(calls.at(-1).images, [...new Set(previewImages)])
@@ -121,13 +103,10 @@ try {
     await expect(detail.locator('.line.active img')).toBeVisible()
   })
   await check('joint import clips subtitles, fuses equivalent points and illustrates only visual evidence', async () => {
-    await openForm()
-    await choice(form, '字幕').check()
-    await form.getByLabel('选择字幕文件').setInputFiles({ name: 'joint.srt', mimeType: 'text/plain', buffer: Buffer.from(captions) })
-    await form.getByLabel('取样方式').selectOption('uniform')
-    await btn(form, '按当前设置提取画面').click()
-    await expect(form.locator('figcaption')).toHaveText(['2.5 秒', '5.5 秒'])
-    combinedId = await saveImport('两种来源', true)
+    combinedId = await seed({ courseId: 'demo', title: '两种来源', filename: 'joint.mp4', sourceKind: 'video', durationSeconds: 8,
+      sampling: { mode: 'uniform', start: 1, end: 7, limit: 2 }, captionFilename: 'joint.srt', content: captions,
+      frames: [{ time: 2.5, jpeg: jpeg.toString('base64') }, { time: 5.5, jpeg: jpeg.toString('base64') }] })
+    await page.goto(base + '/replay?id=' + combinedId)
     await btn(detail, '生成摘要').click()
     await expectVersion(1)
     await expect(detail.locator('.summary-chapter')).toHaveCount(2)
@@ -183,9 +162,8 @@ try {
     await expect(detail.locator('.summary-chapter img')).toHaveCount(1)
   })
   await check('merge separately saved video and subtitles and link every citation to the right recording', async () => {
-    await openForm()
-    await choice(form, '视频画面').uncheck()
-    textId = await saveImport('单独的字幕', false)
+    textId = await seed({ courseId: 'demo', title: '单独的字幕', filename: 'text.srt', content: captions })
+    await page.goto(base + '/replay?id=' + textId)
     await choice(list, '勾选回放：单独的画面').check()
     await choice(list, '勾选回放：单独的字幕').check()
     await list.getByLabel('合并标题（可选）').fill('联合核对')

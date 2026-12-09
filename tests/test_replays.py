@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 from contextlib import closing
@@ -270,6 +271,56 @@ class ServiceTests(RepositoryFixture):
         for job in jobs: self.assertEqual(wait_job(self.repo, job['id'])['status'], 'succeeded')
         self.assertLessEqual(counts['max'], 2)
 
+    def test_saved_courseware_file_is_attached_and_unknown_page_keeps_the_previous_summary(self):
+        from server.domain import CourseImport
+        from server.material_files import MaterialStore
+        content = '1\n00:00:01,000 --> 00:00:04,000\n回归测试要覆盖修改点\n'
+        replay_id = self.repo.import_replay(payload(content=content))['id']
+        self.repo.save_result(replay_id, ExtractiveSummarizer().summarize(self.repo.get(replay_id)), 'local')
+        source = {'title': '课件', 'url': 'https://course.example/slides', 'locator': '第1讲'}
+        bundle = CourseImport.parse({'course': {'id': 'se', 'name': '软件工程'}, 'materials': [
+            {'title': '第1讲课件', 'category': '课件', 'content': '目录', 'source': source}]})
+        record_id = self.courses.save_import(bundle)['materials'][0]['id']
+        store = MaterialStore(self.courses.path, ROOT)
+        pdf = b'%PDF-1.1\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        saved = store.save(record_id, {'filename': 'notes.pdf', 'contentBase64': base64.b64encode(pdf).decode()})
+        material = {'recordId': record_id, 'fileId': saved['id']}
+        seen = {}
+
+        class Recording:
+            label = 'Courseware test'
+            def summarize(self, replay):
+                seen['bytes'] = replay['_material']['data']
+                cue = replay['cues'][0]['id']
+                page = 'p9' if seen.get('fail') else 'p1'
+                return {'chapters': [{'title': '回归测试', 'summary': '回归测试要覆盖修改点。',
+                                      'cueIds': [cue], 'pageIds': [page]}]}
+
+        service = ReplayService(self.repo, ai=Recording())
+        service.materials = store
+        self.addCleanup(service.close)
+        with self.assertRaises(ValidationError):
+            service.submit(replay_id, 'local', material=material)
+        done = wait_job(self.repo, service.submit(replay_id, 'ai', material=material)['id'])
+        self.assertEqual(done['status'], 'succeeded')
+        self.assertEqual(seen['bytes'], pdf)
+        chapter = self.repo.get(replay_id)['result']['chapters'][0]
+        self.assertEqual(chapter['pages'][0]['page'], 1)
+        self.assertNotIn('text', chapter['pages'][0])
+        self.assertIn('回归测试', chapter['summary'])
+        self.assertNotIn('字幕指出', chapter['summary'])
+        task = self.repo.confirm_task(replay_id, {'confirmed': True, 'version': chapter and self.repo.get(replay_id)['result']['version'],
+                                                   'chapterIds': [chapter['id']]})
+        snapshot = self.repo.tasks()[0]['chapters'][0]
+        self.assertEqual(snapshot['pages'][0]['filename'], 'notes.pdf')
+        self.assertEqual((snapshot['start'], snapshot['end']), (1, 4))
+        self.assertFalse(task['duplicate'])
+        seen['fail'] = True
+        failed = wait_job(self.repo, service.submit(replay_id, 'ai', material=material)['id'])
+        self.assertEqual(failed['errorCode'], 'INVALID_RESULT')
+        self.assertEqual(self.repo.get(replay_id)['result']['version'], 2)
+        self.assertEqual(self.repo.get(replay_id)['result']['provider'], 'ai')
+
     def test_unconfigured_provider_cannot_run(self):
         service = ReplayService(self.repo)
         self.addCleanup(service.close)
@@ -388,3 +439,28 @@ class ModelAdapterTests(unittest.TestCase):
         replay['cues'] = [{'id': 'c00001', 'text': 'a' * 60001}]
         with self.assertRaises(GenerationError) as error: OpenAICompatibleSummarizer('http://localhost/v1', 'k', 'm').summarize(replay)
         self.assertEqual(error.exception.code, 'AI_INPUT_LIMIT')
+
+    def test_prompt_sends_the_whole_courseware_file_and_page_ids_must_exist(self):
+        pdf = b'%PDF-1.1\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        content = '1\n00:00:01,000 --> 00:00:02,000\n回归测试要覆盖修改点\n'
+        replay = parse_replay(payload(content=content))
+        replay['_material'] = {'filename': 'notes.pdf', 'mediaType': 'application/pdf', 'data': pdf, 'pageCount': 1}
+        replay['_pages'] = [{'id': 'p1', 'page': 1, 'fileId': 'a' * 24, 'recordId': 'b' * 24, 'filename': 'notes.pdf'}]
+        value = {'chapters': [{'title': '回归测试', 'summary': '回归测试要覆盖修改点。', 'cueIds': ['c00001'], 'pageIds': ['p1']}]}
+        url, captured = self.mock_server(content={'choices': [{'message': {'content': json.dumps(value)}}]})
+        result = OpenAICompatibleSummarizer(url, 'k', 'm').summarize(replay)
+        prompt = captured[0]['body']['messages'][0]['content']
+        for phrase in ('第一步', '第二步', '第三步', '字幕指出', '讲者提到', '课件写道'):
+            self.assertIn(phrase, prompt)
+        parts = captured[0]['body']['messages'][1]['content']
+        attached = next(part for part in parts if part['type'] == 'file')
+        self.assertEqual(attached['file']['filename'], 'notes.pdf')
+        self.assertIn(base64.b64encode(pdf).decode(), attached['file']['file_data'])
+        self.assertNotIn('回归测试要覆盖修改点', attached['file']['file_data'])
+        saved = validate_summary(result, replay['cues'], pages=replay['_pages'])
+        chapter = saved['chapters'][0]
+        self.assertEqual(chapter['pages'], replay['_pages'])
+        self.assertNotIn('字幕指出', chapter['title'] + chapter['summary'])
+        self.assertIn('回归测试', chapter['summary'])
+        with self.assertRaises(ValidationError):
+            validate_summary({'chapters': [dict(value['chapters'][0], pageIds=['p9'])]}, replay['cues'], pages=replay['_pages'])

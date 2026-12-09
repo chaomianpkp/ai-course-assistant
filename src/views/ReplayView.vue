@@ -56,6 +56,14 @@ const inProgress = computed(() => ['queued', 'running'].includes(selected.value?
 const filteredCues = computed(() => (selected.value?.cues || []).filter(c => c.text.toLowerCase().includes(search.value.toLowerCase())))
 const shownCues = computed(() => filteredCues.value.slice(cuePage.value * 50, (cuePage.value + 1) * 50))
 const courseName = id => data.courses.find(c => c.id === id)?.name || id
+const materialKey = ref('')
+const courseFiles = computed(() => {
+  if (!selected.value) return []
+  return data.materials.filter(item => item.courseId === selected.value.courseId).flatMap(item =>
+    (item.files || []).map(file => ({ recordId: item.id, fileId: file.id, pageCount: file.pageCount,
+      label: `${item.title} · ${file.filename}` })))
+})
+watch(selectedId, () => { materialKey.value = '' })
 const modeLabel = value => ({ local: '本地原文摘录', ai: 'AI 生成 · 待核对', manual: '人工编辑' }[value] || value)
 const statusLabel = value => ({ queued: '排队中', running: '正在整理', succeeded: '整理完成', failed: '整理失败' }[value] || '待整理')
 const time = value => {
@@ -123,7 +131,10 @@ async function generate() {
   busy.value = true
   error.value = message.value = ''
   try {
-    const job = await request(`/api/replays/${selectedId.value}/jobs`, { method: 'POST', body: JSON.stringify({ provider: provider.value, modalities: modalities.value }) })
+    const body = { provider: provider.value, modalities: modalities.value }
+    const file = courseFiles.value.find(item => `${item.recordId}:${item.fileId}` === materialKey.value)
+    if (provider.value === 'ai' && file) body.materialFile = { recordId: file.recordId, fileId: file.fileId }
+    const job = await request(`/api/replays/${selectedId.value}/jobs`, { method: 'POST', body: JSON.stringify(body) })
     selected.value.job = job
     viewingVersion.value = 'latest'
     message.value = '处理任务已创建。你可以离开页面，稍后回来查看结果。'
@@ -145,7 +156,8 @@ async function confirmTask() {
   finally { busy.value = false }
 }
 function edit() {
-  draft.value = result.value.chapters.map(c => ({ title: c.title, summary: c.summary, cueIds: [...c.cueIds] }))
+  draft.value = result.value.chapters.map(c => ({ title: c.title, summary: c.summary, cueIds: [...c.cueIds],
+    pageIds: (c.pages || []).map(page => page.id) }))
   editing.value = true
 }
 async function saveEdit() {
@@ -199,7 +211,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
   <main class="page replay-page">
     <p class="kicker">回放整理</p>
     <h1>把一节回放整理成要点</h1>
-    <p class="lead">展开「导入一讲字幕或视频」，选择视频或已有字幕并保存。已保存的回放和知识点在下面，确认后回到看板勾选。已有回放时，导入可以收成一条。</p>
+    <p class="lead">展开「导入一讲视频」，由本页把声音转成字幕后保存。整理时可以选一份已经入库的课件，整份文件会发给模型。已保存的回放和知识点在下面，确认后回到看板勾选。</p>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <button v-if="error && !selected && selectedId" class="ghost" :disabled="detailLoading" @click="refreshDetail(true)">重试读取回放</button>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
@@ -225,7 +237,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
               <label class="chapter-heading"><input v-model="chosen" type="checkbox" :value="chapter.id" :aria-label="`选择知识点：${chapter.title}`" /><strong>{{ chapter.title }}</strong></label>
               <p class="source-content">{{ chapter.summary }}</p>
               <EvidenceImages :citations="chapter.citations" :replay-id="selected.id" :sources="selected.sourceRecords" />
-              <div class="citation-buttons"><button v-for="cue in chapter.citations" :key="cue.id" class="cite" @click="focusCue(cue)">{{ originLabel(cue, selected.sourceRecords) }}{{ cue.kind === 'frame' ? evidenceTime(cue.start) + ' · 查看画面' : evidenceTime(cue.start) + '–' + evidenceTime(cue.end) + ' · 查看原文' }}</button></div>
+              <div class="citation-buttons"><button v-for="cue in chapter.citations" :key="cue.id" class="cite" @click="focusCue(cue)">{{ originLabel(cue, selected.sourceRecords) }}{{ cue.kind === 'frame' ? evidenceTime(cue.start) + ' · 查看画面' : evidenceTime(cue.start) + '–' + evidenceTime(cue.end) + ' · 查看原文' }}</button><a v-for="page in chapter.pages || []" :key="page.id" class="cite" :href="`/api/records/${page.recordId}/files/${page.fileId}`">课件 {{ page.filename }} 第 {{ page.page }} 页</a></div>
             </article>
             <div class="actions"><button class="ghost" :disabled="busy || versionLoading || inProgress || result.version !== selected.versions[0]?.version" @click="edit">编辑摘要</button><button class="ghost" :disabled="busy || versionLoading" @click="download">导出摘要与引用</button><button class="ghost" @click="push('/')">回到看板</button></div>
             <p v-if="selected.taskId" class="meta">已创建的任务保留确认时的摘要和来源，重新生成不会修改任务内容或完成状态。</p>
@@ -248,13 +260,14 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
             <option v-if="available.length === 2" value="joint">AI 画面与字幕联合整理</option>
             <option v-if="!available.includes('subtitle')" disabled value="missing-captions">字幕整理（需先添加字幕）</option>
           </select></label>
+          <label>课件<select v-model="materialKey" :disabled="busy || inProgress || editing || provider !== 'ai'" aria-label="课件"><option value="">不附带课件</option><option v-for="file in courseFiles" :key="file.fileId" :value="`${file.recordId}:${file.fileId}`">{{ file.label }}{{ file.pageCount ? ` · ${file.pageCount} 页` : '' }}</option></select></label>
           <button class="primary" :disabled="!modalities.length || busy || inProgress || editing || (isVideo && !aiConfigured)" @click="generate">{{ inProgress ? statusLabel(selected.job.status) + '…' : selected.job?.status === 'failed' ? '重试整理' : result ? '重新生成新版本' : '生成摘要' }}</button>
           <button class="ghost" :disabled="busy || editing" @click="refreshDetail()">刷新结果</button>
         </div>
         <p v-if="!modalities.length" class="meta">请至少勾选一种来源。</p>
         <p v-else-if="isVideo" class="meta">生成时将发送勾选的来源。视觉模型会合并重复知识点，并保留支持结论的画面或字幕。</p>
-        <p v-else-if="provider === 'local'" class="meta">本地方法按章节选择实际字幕原句，不调用大模型；适合离线浏览和核对。</p>
-        <p v-else class="meta">所选字幕将发送到小组配置的模型服务。模型摘要仍需逐条核对原文。</p>
+        <p v-else-if="provider === 'local'" class="meta">本地方法按章节选择实际字幕原句，不调用大模型，也不会读取课件。</p>
+        <p v-else class="meta">字幕和所选课件的整个文件会发给已配置的模型。字幕时间按编号解析；课件只核对页码是否落在该文件已记录的页数内。</p>
         <p v-if="checkingCapabilities" class="note" role="status">正在读取可用整理方式…</p>
         <p v-else class="note">{{ !capabilities ? '无法读取 AI 状态，可重新打开此页。' : aiConfigured ? 'AI 服务已配置。' : isVideo ? '请先配置支持图片输入的 AI 服务。' : 'AI 服务尚未配置，当前可使用本地原文摘录。' }} <button class="cite" @click="push('/settings/ai')">{{ aiConfigured ? '管理 AI 服务 →' : '配置 AI 服务 →' }}</button></p>
         <p v-if="selected.job" class="note" :class="selected.job.status === 'failed' ? 'block' : ''" role="status">{{ statusLabel(selected.job.status) }}{{ selected.job.error ? '：' + selected.job.error : '' }}<span v-if="inProgress"> · 结果会自动更新，已有摘要继续保留。</span></p>

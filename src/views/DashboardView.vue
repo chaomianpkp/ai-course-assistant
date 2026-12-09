@@ -1,6 +1,5 @@
 <script setup>
 import EvidenceImages from '../components/EvidenceImages.vue'
-import { originLabel } from '../utils/replayEvidence'
 import { computed, ref } from 'vue'
 import { useCourseStore } from '../composables/useCourseStore'
 import { usePlatform } from '../composables/usePlatform'
@@ -47,6 +46,17 @@ async function change(item, done) {
   finally { saving.value = saving.value.filter((id) => id !== item.id) }
 }
 const format = (due) => new Date(due).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+const clock = value => {
+  const secs = Math.floor(value)
+  return [Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60].map(n => String(n).padStart(2, '0')).join(':')
+}
+const sourceSummary = chapter => {
+  const parts = []
+  if (chapter.citations?.length && chapter.start != null) parts.push(`字幕 ${clock(chapter.start)}–${clock(chapter.end)}`)
+  const pages = chapter.pages || []
+  if (pages.length) parts.push(`课件 ${pages[0].filename} ${pages.map(page => `第${page.page}页`).join('、')}`)
+  return parts.join(' · ')
+}
 </script>
 <template>
   <main class="page">
@@ -64,7 +74,7 @@ const format = (due) => new Date(due).toLocaleString('zh-CN', { timeZone: 'Asia/
           <details><summary>查看已确认知识点和引用</summary><article v-for="chapter in item.chapters" :key="chapter.id">
             <h4>{{ chapter.title }}</h4><p class="source-content">{{ chapter.summary }}</p>
             <EvidenceImages :citations="chapter.citations" :replay-id="item.replayId" :sources="item.sourceRecords" />
-            <p v-for="cue in chapter.citations" :key="cue.id" class="meta">{{ originLabel(cue, item.sourceRecords) }}{{ cue.start }}–{{ cue.end }} 秒 · {{ cue.text }}</p>
+            <p v-if="sourceSummary(chapter)" class="meta">{{ sourceSummary(chapter) }}</p>
           </article></details>
           <button class="cite" @click="push(`/replay?id=${item.replayId}&version=${item.version}`)">返回确认时的回放摘要 →</button>
         </div>
