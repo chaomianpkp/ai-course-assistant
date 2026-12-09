@@ -63,35 +63,37 @@ a {
 
 .shell {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   min-height: 100vh;
 }
 
 .rail {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  padding: 22px 16px 18px;
+  gap: 22px;
+  min-width: 0;
+  padding: 20px 14px 16px;
   background: var(--color-ink);
   color: #f6f1e8;
 }
 
 .brand {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
-  padding: 0 8px;
+  padding: 0 6px;
 }
 
 .logo {
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
+  flex: none;
   place-items: center;
   background: var(--color-cinnabar);
   color: #fffaf6;
   font-family: var(--font-serif);
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1;
 }
 
@@ -107,7 +109,7 @@ a {
   display: block;
   margin-top: 2px;
   color: #c8bfb2;
-  font-size: 12px;
+  font-size: 13px;
   font-style: normal;
 }
 
@@ -125,13 +127,14 @@ a {
   border: 0;
   border-radius: 12px;
   background: transparent;
-  padding: 10px 12px;
+  padding: 11px 12px;
+  font-size: 16px;
   text-align: left;
 }
 
 .nav button small {
   color: #b7aea2;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .nav button[aria-current='page'] {
@@ -845,6 +848,8 @@ textarea { display: block; box-sizing: border-box; width: 100%; margin: 8px 0 16
 .full-field { margin-top: 16px; }
 .preview-box { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--color-line); }
 .replay-layout { display: grid; grid-template-columns: minmax(210px, 0.8fr) minmax(0, 2fr); gap: 22px; margin-top: 24px; align-items: start; }
+.knowledge-head { position: sticky; top: 0; z-index: 1; background: var(--color-card); padding-bottom: 8px; }
+.knowledge-head .actions { margin-top: 0; }
 .replay-list { min-width: 0; }
 .replay-list .section-title { margin-top: 0; }
 .replay-list .lecture { display: block; width: 100%; margin-bottom: 12px; text-align: left; }

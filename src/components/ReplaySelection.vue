@@ -60,7 +60,7 @@ async function openPicked() {
       <button class="primary" :disabled="disabled || saving">{{ picked.length === 1 ? '打开所选回放' : '合并所选回放（' + picked.length + '）' }}</button>
     </form>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
-    <p v-if="!records.length" class="empty">还没有回放。可导入视频、字幕或使用合成示例。</p>
+    <p v-if="!records.length" class="empty">还没有保存的回放。展开上方「导入一讲字幕或视频」，确认保存后会出现在这里。</p>
   </section>
 </template>
 

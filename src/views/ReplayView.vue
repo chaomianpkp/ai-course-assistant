@@ -197,14 +197,13 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
 
 <template>
   <main class="page replay-page">
-    <p class="kicker">回放整理 · 第三阶段</p>
-    <h1>整理回放与复习任务</h1>
-    <p class="lead">导入视频画面或字幕，核对摘要引用，再把选定内容加入学习任务。</p>
-    <p><a class="cite" href="/guide/replay" @click.prevent="push('/guide/replay')">打开多模态使用教程 →</a></p>
-    <ReplayImport @imported="select" />
+    <p class="kicker">回放整理</p>
+    <h1>把一节回放整理成要点</h1>
+    <p class="lead">展开「导入一讲字幕或视频」，选择视频或已有字幕并保存。已保存的回放和知识点在下面，确认后回到看板勾选。已有回放时，导入可以收成一条。</p>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <button v-if="error && !selected && selectedId" class="ghost" :disabled="detailLoading" @click="refreshDetail(true)">重试读取回放</button>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
+    <ReplayImport @imported="select" />
     <div class="replay-layout">
       <ReplaySelection :records="visible" :selected-id="selectedId" :disabled="editing || busy" @select="select" />
       <article v-if="selected" class="detail replay-detail">
@@ -213,6 +212,25 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
         <p v-else class="meta">{{ selected.filename }} · {{ selected.cues.length }} 段 · {{ selected.durationFromSubtitles ? '字幕覆盖到' : '回放时长' }} {{ time(selected.duration) }}</p>
         <p v-if="selected.sampling" class="meta">取样范围 {{ evidenceTime(selected.sampling.start) }} 至 {{ evidenceTime(selected.sampling.end) }} · {{ selected.sampling.mode === 'interval' ? '每 ' + selected.sampling.interval + ' 秒' : '均匀取样' }} · 上限 {{ selected.sampling.limit }} 张</p>
         <a v-if="selected.sourceUrl" :href="selected.sourceUrl" target="_blank" rel="noopener noreferrer" class="cite">打开原始回放 ↗</a>
+        <section v-if="result" aria-label="回放摘要">
+          <div class="section-title knowledge-head"><h2>章节与知识点</h2><div class="actions"><button class="primary" :disabled="busy || versionLoading || !chosen.length || !!selected.taskId" @click="confirmTask">{{ selected.taskId ? '已加入学习任务' : `确认成学习任务（${chosen.length} 个知识点）` }}</button><label>摘要版本<select v-model="viewingVersion" :disabled="editing || busy" @change="loadVersion"><option value="latest">最新版本</option><option v-for="v in selected.versions" :key="v.version" :value="String(v.version)">v{{ v.version }} · {{ modeLabel(v.provider) }}</option></select></label></div></div>
+          <p class="meta">v{{ result.version }} · {{ modeLabel(result.provider) }} · {{ new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) }}（北京时间）</p>
+          <p v-if="result.modalities" class="meta">此版本使用：{{ result.modalities.map(modalityLabel).join('、') }}</p>
+          <form v-if="editing" @submit.prevent="saveEdit">
+            <div v-for="(chapter, index) in draft" :key="index" class="edit-chapter"><label>章节 {{ index + 1 }} 标题<input v-model="chapter.title" required maxlength="160" /></label><label>知识点摘要<textarea v-model="chapter.summary" rows="5" required maxlength="5000" /></label><p class="meta">保留此章节原有字幕引用，请确保修改内容仍有原文依据。</p></div>
+            <div class="actions"><button class="primary" :disabled="busy">保存为新版本</button><button type="button" class="ghost" :disabled="busy" @click="editing = false">取消编辑</button></div>
+          </form>
+          <template v-else>
+            <article v-for="chapter in result.chapters" :key="chapter.id" class="summary-chapter">
+              <label class="chapter-heading"><input v-model="chosen" type="checkbox" :value="chapter.id" :aria-label="`选择知识点：${chapter.title}`" /><strong>{{ chapter.title }}</strong></label>
+              <p class="source-content">{{ chapter.summary }}</p>
+              <EvidenceImages :citations="chapter.citations" :replay-id="selected.id" :sources="selected.sourceRecords" />
+              <div class="citation-buttons"><button v-for="cue in chapter.citations" :key="cue.id" class="cite" @click="focusCue(cue)">{{ originLabel(cue, selected.sourceRecords) }}{{ cue.kind === 'frame' ? evidenceTime(cue.start) + ' · 查看画面' : evidenceTime(cue.start) + '–' + evidenceTime(cue.end) + ' · 查看原文' }}</button></div>
+            </article>
+            <div class="actions"><button class="ghost" :disabled="busy || versionLoading || inProgress || result.version !== selected.versions[0]?.version" @click="edit">编辑摘要</button><button class="ghost" :disabled="busy || versionLoading" @click="download">导出摘要与引用</button><button class="ghost" @click="push('/')">回到看板</button></div>
+            <p v-if="selected.taskId" class="meta">已创建的任务保留确认时的摘要和来源，重新生成不会修改任务内容或完成状态。</p>
+          </template>
+        </section>
         <fieldset class="generation-sources" :disabled="busy || editing || inProgress">
           <legend>本次整理使用的来源</legend>
           <label v-for="kind in ['frame', 'subtitle']" :key="kind"><input v-model="modalities" type="checkbox" :value="kind" :disabled="!available.includes(kind)" />{{ modalityLabel(kind) }}<small v-if="!available.includes(kind)">（未导入）</small></label>
@@ -240,26 +258,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
         <p v-if="checkingCapabilities" class="note" role="status">正在读取可用整理方式…</p>
         <p v-else class="note">{{ !capabilities ? '无法读取 AI 状态，可重新打开此页。' : aiConfigured ? 'AI 服务已配置。' : isVideo ? '请先配置支持图片输入的 AI 服务。' : 'AI 服务尚未配置，当前可使用本地原文摘录。' }} <button class="cite" @click="push('/settings/ai')">{{ aiConfigured ? '管理 AI 服务 →' : '配置 AI 服务 →' }}</button></p>
         <p v-if="selected.job" class="note" :class="selected.job.status === 'failed' ? 'block' : ''" role="status">{{ statusLabel(selected.job.status) }}{{ selected.job.error ? '：' + selected.job.error : '' }}<span v-if="inProgress"> · 结果会自动更新，已有摘要继续保留。</span></p>
-        <section v-if="result" aria-label="回放摘要">
-          <div class="section-title"><h2>章节与知识点</h2><label>摘要版本<select v-model="viewingVersion" :disabled="editing || busy" @change="loadVersion"><option value="latest">最新版本</option><option v-for="v in selected.versions" :key="v.version" :value="String(v.version)">v{{ v.version }} · {{ modeLabel(v.provider) }}</option></select></label></div>
-          <p class="meta">v{{ result.version }} · {{ modeLabel(result.provider) }} · {{ new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) }}（北京时间）</p>
-          <p v-if="result.modalities" class="meta">此版本使用：{{ result.modalities.map(modalityLabel).join('、') }}</p>
-          <form v-if="editing" @submit.prevent="saveEdit">
-            <div v-for="(chapter, index) in draft" :key="index" class="edit-chapter"><label>章节 {{ index + 1 }} 标题<input v-model="chapter.title" required maxlength="160" /></label><label>知识点摘要<textarea v-model="chapter.summary" rows="5" required maxlength="5000" /></label><p class="meta">保留此章节原有字幕引用，请确保修改内容仍有原文依据。</p></div>
-            <div class="actions"><button class="primary" :disabled="busy">保存为新版本</button><button type="button" class="ghost" :disabled="busy" @click="editing = false">取消编辑</button></div>
-          </form>
-          <template v-else>
-            <article v-for="chapter in result.chapters" :key="chapter.id" class="summary-chapter">
-              <label class="chapter-heading"><input v-model="chosen" type="checkbox" :value="chapter.id" :aria-label="`选择知识点：${chapter.title}`" /><strong>{{ chapter.title }}</strong></label>
-              <p class="source-content">{{ chapter.summary }}</p>
-              <EvidenceImages :citations="chapter.citations" :replay-id="selected.id" :sources="selected.sourceRecords" />
-              <div class="citation-buttons"><button v-for="cue in chapter.citations" :key="cue.id" class="cite" @click="focusCue(cue)">{{ originLabel(cue, selected.sourceRecords) }}{{ cue.kind === 'frame' ? evidenceTime(cue.start) + ' · 查看画面' : evidenceTime(cue.start) + '–' + evidenceTime(cue.end) + ' · 查看原文' }}</button></div>
-            </article>
-            <div class="actions"><button class="primary" :disabled="busy || versionLoading || !chosen.length || !!selected.taskId" @click="confirmTask">{{ selected.taskId ? '已加入学习任务' : `确认加入学习任务（${chosen.length} 个知识点）` }}</button><button class="ghost" :disabled="busy || versionLoading || inProgress || result.version !== selected.versions[0]?.version" @click="edit">编辑摘要</button><button class="ghost" :disabled="busy || versionLoading" @click="download">导出摘要与引用</button><button class="ghost" @click="push('/')">回到看板</button></div>
-            <p v-if="selected.taskId" class="meta">已创建的任务保留确认时的摘要和来源，重新生成不会修改任务内容或完成状态。</p>
-          </template>
-        </section>
-        <p v-else class="empty">来源已保存。点击“生成摘要”开始整理。</p>
+        <p v-if="!result" class="empty">来源已保存。点击“生成摘要”开始整理。</p>
         <section aria-label="字幕原文">
           <div class="section-title"><h2>{{ available.includes('frame') ? '原始画面与字幕' : '字幕原文' }}</h2><span>{{ filteredCues.length }} 段</span></div>
           <input v-model="search" type="search" class="transcript-search" placeholder="搜索字幕中的词句" aria-label="搜索字幕" />

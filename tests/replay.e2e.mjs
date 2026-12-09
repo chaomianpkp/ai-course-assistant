@@ -79,7 +79,7 @@ try {
     assert.ok(data.chapters[0].citations[0].text)
   })
   await check('confirmation creates one task and survives reload', async () => {
-    await page.getByRole('button', { name: /^确认加入学习任务/ }).click()
+    await page.getByRole('button', { name: /^确认成学习任务/ }).click()
     await page.getByRole('button', { name: '已加入学习任务', exact: true }).waitFor()
     await page.reload()
     await page.getByRole('button', { name: '已加入学习任务', exact: true }).waitFor()
@@ -115,7 +115,7 @@ try {
   })
   await check('dashboard timetable and deadlines', async () => {
     await page.getByRole('button', { name: '课程看板', exact: false }).click()
-    await page.getByRole('heading', { name: /周四 09:00/ }).waitFor()
+    await page.getByRole('heading', { name: /星期四 09:00/ }).waitFor()
     await page.getByRole('heading', { name: '第三阶段演示准备（示例）' }).waitFor()
     await page.getByLabel('筛选学习任务').selectOption('all')
     await page.screenshot({ path: path.join(root, 'test-results/dashboard-desktop.png'), fullPage: true })
@@ -129,7 +129,9 @@ try {
     await page.reload()
     await page.getByRole('heading', { name: '章节与知识点' }).waitFor()
     await page.goto(`${base}/test/hello`)
-    await page.getByRole('heading', { name: 'hello world', exact: true }).waitFor()
+    await page.getByRole('heading', { name: '没有这个页面', exact: true }).waitFor()
+    await page.goto(`${base}/demo/replay`)
+    await page.getByRole('heading', { name: '没有这个页面', exact: true }).waitFor()
   })
   await check('no browser exceptions', async () => assert.deepEqual(errors, []))
   await writeFile(path.join(root, 'test-results/e2e-report.json'), JSON.stringify({ browser: await browser.version(), checks, passed: checks.length, errors }, null, 2))
