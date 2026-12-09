@@ -99,15 +99,13 @@ try {
     assert.equal(await page.getByLabel('摘要版本').inputValue(), '2')
   })
   await check('materials import, deduplication and course filtering', async () => {
-    await page.getByRole('button', { name: '资料收集', exact: false }).click()
-    await page.getByText('批量导入资料清单', { exact: true }).click()
     const source = { title: '合成演示资料', url: 'https://example.org/course/se', locator: '第三阶段' }
     const bundle = { course: { id: 'stage3-demo', name: '软件工程 · 合成演示课程' }, materials: [{ title: '迭代验收说明（合成示例）', category: '课程说明', content: '演示资料导入、字幕整理、确认学习任务。', source }], deadlines: [{ title: '第三阶段演示准备（示例）', due: '2026-11-19T09:00:00+08:00', source }], schedules: [{ title: '软件工程课程（示例）', weekday: 4, startTime: '09:00', endTime: '10:50', location: '示例教室', rawText: '周四 09:00-10:50 示例教室', source }] }
-    await page.getByRole('textbox', { name: '资料清单JSON' }).fill(JSON.stringify(bundle))
-    await page.getByRole('button', { name: '确认导入清单' }).click()
-    await page.getByText('导入完成：新增 3 条', { exact: false }).waitFor()
-    await page.getByRole('button', { name: '确认导入清单' }).click()
-    await page.getByText('未变化 3 条', { exact: false }).waitFor()
+    const post = () => fetch(`${base}/api/imports`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bundle) })
+    assert.equal((await (await post()).json()).inserted, 3)
+    assert.equal((await (await post()).json()).unchanged, 3)
+    await page.getByRole('button', { name: '资料收集', exact: false }).click()
+    await page.getByRole('button', { name: '刷新导入结果' }).click()
     await page.getByLabel('搜索资料').fill('迭代验收')
     await page.getByRole('heading', { name: '迭代验收说明（合成示例）' }).waitFor()
     await page.getByRole('button', { name: '查看历史版本' }).click()

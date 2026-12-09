@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "课迹 · 教学网导入助手",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "description": "点击后采集当前北大教学网课程的通知、作业和课件，确认后把附件保存到本机课迹。",
   "permissions": ["activeTab", "scripting"],
   "host_permissions": ["http://127.0.0.1/*"],

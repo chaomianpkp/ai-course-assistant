@@ -33,41 +33,86 @@ send.addEventListener('click',async()=>{
       for(const file of material.attachments||[])jobs.push({recordId:saved.id,url:file.url,title:file.title});
     }
     let savedCount=0,skipped=0;
-    const pending=jobs.slice(0,10);
-    if(pending.length&&sourceTabId){
-      status.textContent=`目录已导入。正在把附件保存到课迹资料目录…`;
-      for(const job of pending){
-        try{
-          const [result]=await chrome.scripting.executeScript({target:{tabId:sourceTabId},func:fetchAttachment,args:[job.url,job.title||'']});
-          const payload=result?.result;
-          if(!payload){skipped++;continue;}
-          const fileResponse=await fetch(`http://127.0.0.1:8765/api/records/${job.recordId}/files`,{method:'POST',headers:{'Content-Type':'application/json','X-Keji-Key':key},body:JSON.stringify({filename:payload.filename,contentBase64:payload.contentBase64,sourceUrl:job.url}),signal:AbortSignal.timeout(30000)});
-          if(!fileResponse.ok){skipped++;continue;}
-          savedCount++;
-        }catch{skipped++;}
-      }
+    const reasons={};
+    const note=(reason)=>{skipped++;reasons[reason]=(reasons[reason]||0)+1;};
+    if(!jobs.length){
+      status.textContent=`已导入：新增 ${body.inserted}，更新 ${body.updated}，未变化 ${body.unchanged}。\n这条资料没有附件。回到课迹刷新即可查看。`;
+      return;
     }
-    skipped+=Math.max(0,jobs.length-pending.length);
-    const fileLine=jobs.length?`\n附件已保存 ${savedCount} 个${skipped?`，未保存 ${skipped} 个。较大的文件可在资料页选择本机文件保存。`:'。'}`:'';
-    status.textContent=`已导入：新增 ${body.inserted}，更新 ${body.updated}，未变化 ${body.unchanged}。${fileLine}\n回到课迹刷新，即可查看资料和截止。`;
+    if(!sourceTabId){
+      status.textContent=`已导入：新增 ${body.inserted}，更新 ${body.updated}，未变化 ${body.unchanged}。\n${jobs.length} 个附件仍只是链接：找不到刚才的课程页，请重新采集后再确认导入。`;
+      return;
+    }
+    for(let index=0;index<jobs.length;index++){
+      const job=jobs[index];
+      if(isMp4Name(job.title)||isMp4Name(job.url)){note('视频已跳过');continue;}
+      status.textContent=`目录已导入。正在保存第 ${index+1}/${jobs.length} 个：${job.title||'课件'}\n请保持弹窗和课程页打开。`;
+      try{
+        const [result]=await chrome.scripting.executeScript({target:{tabId:sourceTabId},world:'ISOLATED',func:saveCourseFile,args:[job.url,job.title||'',job.recordId,key]});
+        const payload=result?.result;
+        if(payload?.ok)savedCount++;
+        else note(payload?.reason||'没有保存');
+      }catch{note('下载中断');}
+    }
+    const reasonLine=Object.entries(reasons).map(([reason,count])=>`${count} 个${reason}`).join('；');
+    status.textContent=`已导入：新增 ${body.inserted}，更新 ${body.updated}，未变化 ${body.unchanged}。\n已写入资料 ${savedCount} 个，跳过 ${skipped} 个。${reasonLine?`\n${reasonLine}`:''}\n回到课迹资料页即可查看。`;
   }catch(e){error.textContent=e.message==='Failed to fetch'?'无法连接本机课迹，请先启动本地服务。':e.message;}
   finally{send.disabled=false;}
 });
 
-async function fetchAttachment(url, title) {
-  const response = await fetch(url, {credentials: 'same-origin', signal: AbortSignal.timeout(20000)});
-  if (!response.ok) return null;
-  const buffer = await response.arrayBuffer();
-  if (!buffer.byteLength || buffer.byteLength > 12 * 1024 * 1024) return null;
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  const fromUrl = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
-  let name = (title || fromUrl || '附件').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 150);
-  if (!/\.(pdf|pptx?|docx?|txt|md|png|jpe?g|zip)$/i.test(name)) {
-    const ext = (fromUrl.match(/\.(pdf|pptx?|docx?|txt|md|png|jpe?g|zip)$/i) || [''])[0];
-    name += ext;
+function isMp4Name(value) {
+  const path = (value || '').split(/[?#]/)[0];
+  return /\.mp4$/i.test(path);
+}
+
+async function saveCourseFile(url, title, recordId, key) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const response = await fetch(url, {credentials: 'same-origin', signal: controller.signal});
+    if (!response.ok) return {ok: false, reason: '教学网没有返回文件'};
+    const disposition = response.headers.get('content-disposition') || '';
+    const typed = (response.headers.get('content-type') || '').split(';')[0].trim();
+    let named = '';
+    const star = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(disposition);
+    if (star) {
+      try { named = decodeURIComponent(star[1].trim().replace(/^"|"$/g, '')); } catch { named = ''; }
+    }
+    if (!named) {
+      const plain = /filename="?([^";]+)"?/i.exec(disposition);
+      if (plain) named = plain[1];
+    }
+    let filename = (named || title || '课件').replace(/[\\/:*?"<>|\r\n]/g, '_').trim().slice(0, 170);
+    if (!filename) filename = '课件';
+    const looksLikeMp4 = (value) => /\.mp4$/i.test((value || '').split(/[?#]/)[0]);
+    if (typed === 'video/mp4' || looksLikeMp4(filename) || looksLikeMp4(url)) {
+      return {ok: false, reason: '视频已跳过'};
+    }
+    const buffer = await response.arrayBuffer();
+    if (!buffer.byteLength) return {ok: false, reason: '文件是空的'};
+    if (buffer.byteLength > 200 * 1024 * 1024) return {ok: false, reason: '超过 200MB'};
+    if (buffer.byteLength > 11 && String.fromCharCode(...new Uint8Array(buffer.slice(4, 8))) === 'ftyp') {
+      return {ok: false, reason: '视频已跳过'};
+    }
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'X-Keji-Key': key,
+      'X-Keji-Filename': encodeURIComponent(filename),
+      'X-Keji-Type': typed,
+    };
+    if (url.length <= 1800 && !/[\r\n]/.test(url)) headers['X-Keji-Source'] = url;
+    const saved = await fetch('http://127.0.0.1:8765/api/records/' + recordId + '/files', {
+      method: 'POST', headers, body: buffer, signal: AbortSignal.timeout(180000),
+    });
+    if (!saved.ok) {
+      let reason = '课迹没有收下这个文件';
+      try { reason = (await saved.json()).error || reason; } catch { /* 保留上面的原因 */ }
+      return {ok: false, reason};
+    }
+    return {ok: true};
+  } catch {
+    return {ok: false, reason: '下载中断'};
+  } finally {
+    clearTimeout(timer);
   }
-  if (!/\.(pdf|pptx?|docx?|txt|md|png|jpe?g|zip)$/i.test(name)) return null;
-  return {filename: name, contentBase64: btoa(binary)};
 }

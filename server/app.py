@@ -41,7 +41,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
 
         def setup(self):
             super().setup()
-            self.connection.settimeout(30)
+            self.connection.settimeout(180)
 
         def json_response(self, status, data):
             body = json.dumps(data, ensure_ascii=False).encode()
@@ -50,8 +50,34 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
+            self.allow_course_page()
             self.end_headers()
             self.wfile.write(body)
+
+        def allow_course_page(self):
+            origin = self.headers.get('Origin')
+            path = urlsplit(self.path).path
+            if origin == 'https://course.pku.edu.cn' and re.fullmatch(r'/api/records/[a-f0-9]{24}/files', path):
+                self.send_header('Access-Control-Allow-Origin', origin)
+                self.send_header('Access-Control-Allow-Private-Network', 'true')
+                self.send_header('Vary', 'Origin')
+
+        def do_OPTIONS(self):
+            origin = self.headers.get('Origin')
+            path = urlsplit(self.path).path
+            if origin == 'https://course.pku.edu.cn' and re.fullmatch(r'/api/records/[a-f0-9]{24}/files', path):
+                self.send_response(204)
+                self.send_header('Access-Control-Allow-Origin', origin)
+                self.send_header('Access-Control-Allow-Private-Network', 'true')
+                self.send_header('Access-Control-Allow-Methods', 'POST, OPTIONS')
+                self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Keji-Key, X-Keji-Filename, X-Keji-Type, X-Keji-Source')
+                self.send_header('Access-Control-Max-Age', '600')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            self.send_response(403)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
 
         def do_GET(self):
             try:
@@ -191,6 +217,12 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 if endpoint == '/api/materials/storage':
                     return self.json_response(200, materials.set_directory(self.read_body()))
                 stored = re.fullmatch(r'/api/records/([a-f0-9]{24})/files', endpoint)
+                if stored and self.headers.get_content_type() == 'application/octet-stream':
+                    raw = self.read_payload('application/octet-stream', 200 * 1024 * 1024, extension=True)
+                    filename = unquote(self.headers.get('X-Keji-Filename', '') or '')
+                    source = self.headers.get('X-Keji-Source', '') or ''
+                    result = materials.save_bytes(stored[1], filename, raw, source, self.headers.get('X-Keji-Type', ''))
+                    return self.json_response(200 if result['duplicate'] else 201, result)
                 if stored:
                     body = self.read_body(extension=self.headers.get('X-Keji-Key') is not None, maximum=29 * 1024 * 1024)
                     result = materials.save(stored[1], body)

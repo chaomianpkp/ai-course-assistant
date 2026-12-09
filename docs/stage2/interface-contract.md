@@ -25,9 +25,9 @@
 
 ## 资料文件
 
-课件和附件的文件字节保存在本机资料目录，元数据在同一 SQLite 的 `material_files`。目录默认是数据库旁边的 `materials`（也就是 `.local-data/materials`）。资料页可以改成另一个本机绝对路径；该选择写在数据库旁边的 `materials-dir.json`。更换目录后，新文件写入新位置，已保存的文件留在原文件夹。
+课件和附件的文件字节保存在本机资料目录，元数据在同一 SQLite 的 `material_files`。目录默认是数据库旁边的 `materials`（也就是 `.local-data/materials`）。资料页不展示这个位置，也不提供手工填写或 JSON 清单。`POST /api/materials/storage` 仍可改目录，选择写在数据库旁边的 `materials-dir.json`；更换后新文件写入新位置，已保存的文件留在原文件夹。
 
-`GET /api/catalog` 的每条资料增加 `files`，包含 `id`、`filename`、`size`、`pageCount`、`sourceUrl`、`savedAt`，不含文件字节。允许的扩展名为 pdf、ppt、pptx、doc、docx、txt、md、png、jpg、zip。服务不向教学网发起下载，也不接收 Cookie。文件由资料页或教学网导入助手取得后提交。txt、md 和 pptx 会记下每页文字；PDF 只记下页数。导入助手单次最多保存 10 个附件，每个不超过 12MB。
+`GET /api/catalog` 的每条资料增加 `files`，包含 `id`、`filename`、`size`、`pageCount`、`sourceUrl`、`savedAt`，不含文件字节。允许的扩展名为 pdf、ppt、pptx、doc、docx、txt、md、png、jpg、zip。服务不向教学网发起下载，也不接收 Cookie。教学网导入助手在当前课程页下载课件和附件，再以原始字节提交；文件名没有后缀时，服务按内容类型和文件头补上。mp4 在导入时跳过，不写入资料目录。单个文件不超过 200MB。页面不要求学生另行上传。txt、md 和 pptx 会记下每页文字；PDF 只记下页数。
 
 ## 生成任务
 

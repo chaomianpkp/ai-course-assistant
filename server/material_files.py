@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 from server.domain import ValidationError, source_of
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_COURSE_BYTES = 200 * 1024 * 1024
 SUFFIXES = {'.pdf', '.ppt', '.pptx', '.doc', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.zip'}
 MEDIA_TYPES = {
     '.pdf': 'application/pdf', '.ppt': 'application/vnd.ms-powerpoint',
@@ -87,7 +88,6 @@ class MaterialStore:
     def save(self, record_id, body):
         if not isinstance(body, dict):
             raise ValidationError('文件请求必须是 JSON 对象')
-        record = self._material(record_id)
         filename = self._filename(body.get('filename'))
         data = self._bytes(body.get('contentBase64'))
         source_url = body.get('sourceUrl', '')
@@ -97,6 +97,21 @@ class MaterialStore:
             source_url = source_of({'source': {'url': source_url, 'title': filename, 'locator': ''}})['url']
         elif 'sourceUrl' in body and source_url != '':
             raise ValidationError('附件来源链接无效')
+        return self._store(record_id, filename, data, source_url)
+
+    def save_bytes(self, record_id, filename, data, source_url='', content_type=''):
+        if not isinstance(data, (bytes, bytearray)) or not data or len(data) > MAX_COURSE_BYTES:
+            raise ValidationError('文件不能为空，且不能超过200MB')
+        filename = course_filename(filename, data, content_type)
+        if source_url:
+            try:
+                source_url = source_of({'source': {'url': source_url, 'title': filename, 'locator': ''}})['url']
+            except ValidationError:
+                source_url = ''
+        return self._store(record_id, filename, bytes(data), source_url)
+
+    def _store(self, record_id, filename, data, source_url):
+        record = self._material(record_id)
         digest = hashlib.sha256(data).hexdigest()
         file_id = hashlib.sha256(f'{record_id}:{digest}'.encode()).hexdigest()[:24]
         relative = Path(record['courseId']) / record_id / f'{file_id}{Path(filename).suffix.lower()}'
@@ -208,6 +223,69 @@ class MaterialStore:
     def _public(row):
         return {'id': row['id'], 'filename': row['filename'], 'size': row['size'], 'pageCount': row['page_count'],
                 'sourceUrl': row['source_url'], 'savedAt': row['saved_at']}
+
+
+def course_filename(filename, data, content_type):
+    if not isinstance(filename, str):
+        raise ValidationError('文件名无效')
+    name = filename.strip().replace('\\', '_').replace('/', '_')
+    if not name or len(name) > 180 or '..' in name or name != Path(name).name:
+        raise ValidationError('文件名不能包含路径')
+    if is_mp4(name, data, content_type):
+        raise ValidationError('导入时跳过视频文件')
+    if Path(name).suffix.lower() in SUFFIXES:
+        return name
+    suffix = sniff_suffix(data, content_type)
+    if not suffix:
+        raise ValidationError('无法识别课件类型。需要 pdf、ppt、pptx、doc、docx、zip')
+    return name + suffix
+
+
+def is_mp4(name, data, content_type):
+    if Path(name).suffix.lower() == '.mp4':
+        return True
+    kind = (content_type or '').split(';', 1)[0].strip().lower()
+    if kind == 'video/mp4':
+        return True
+    return len(data) > 11 and data[4:8] == b'ftyp'
+
+
+def sniff_suffix(data, content_type):
+    kind = (content_type or '').split(';', 1)[0].strip().lower()
+    by_type = {
+        'application/pdf': '.pdf', 'application/zip': '.zip', 'application/x-zip-compressed': '.zip',
+        'application/vnd.ms-powerpoint': '.ppt',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+        'application/msword': '.doc',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+        'image/png': '.png', 'image/jpeg': '.jpg', 'text/plain': '.txt',
+    }
+    if kind in by_type:
+        return '.pptx' if kind.endswith('presentationml.presentation') else by_type[kind]
+    if data.startswith(b'%PDF'):
+        return '.pdf'
+    if data.startswith(b'\x89PNG'):
+        return '.png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return '.jpg'
+    if data.startswith(bytes.fromhex('d0cf11e0')):
+        return '.doc' if 'word' in kind else '.ppt'
+    if data.startswith(b'PK\x03\x04'):
+        return office_or_zip(data)
+    return None
+
+
+def office_or_zip(data):
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            names = package.namelist()
+    except zipfile.BadZipFile:
+        return None
+    if any(name.startswith('ppt/') for name in names):
+        return '.pptx'
+    if any(name.startswith('word/') for name in names):
+        return '.docx'
+    return '.zip'
 
 
 def extract_pages(filename, data):
