@@ -106,17 +106,20 @@ python tools/backup.py
 
 ## 代码位置
 
-|路径|作用|
-|---|---|
-|`server/subtitles.py`|SRT/VTT 校验、时间解析、内容稳定 ID|
-|`server/summarizers.py`|本地摘录及模型适配器、引用校验|
-|`server/ai_settings.py`、`src/views/AISettingsView.vue`|模型配置、密钥保留/清除、连接测试与使用教程|
-|`server/replays.py`|持久化任务队列、版本、确认学习任务|
-|`server/app.py`|本机 API、来源校验和静态页面|
-|`src/views/ReplayView.vue`、`src/components/ReplayImport.vue`|回放正式页面、字幕导入|
-|`src/views/DashboardView.vue`、`MaterialsView.vue`|课表、截止、学习任务、课程资料|
-|`browser-extension/`|第二阶段教学网采集助手|
-|`tests/`|Python、DOM 回归与浏览器测试|
-|`docs/stage3/`|接口、进度、AI 开发过程、验收与演示步骤|
+当前生成在 `server/` 进程内完成。下表按 [架构说明](docs/architecture.md) 的分层，列出仓库里已经存在的路径。
+
+| 层 | 路径 | 作用 |
+| --- | --- | --- |
+| 材料 | `browser-extension/` | 教学网采集 |
+| 材料 | `server/blackboard.py`、`server/domain.py`、`server/repository.py` | 校验与入库；课表、资料、截止和完成勾选 |
+| 材料 | `server/subtitles.py`、`server/speech.py`、`server/video_frames.py`、`server/replay_sources.py` | 字幕、语音转写、画面取样与来源 |
+| 生成 | `server/replays.py`、`server/summarizers.py`、`server/ai_settings.py` | 回放任务队列、摘录或模型适配器、模型配置 |
+| 调用 | `server/app.py` | 本机 API、来源校验和静态页面 |
+| 前端 | `src/views/DashboardView.vue`、`MaterialsView.vue`、`ReplayView.vue`、`src/components/ReplayImport.vue` | 看板、资料、回放与字幕导入 |
+| 前端 | `src/views/AssignmentsView.vue`、`PrepView.vue` | 作业、备考页面。生成仍是原型，没有服务端模块 |
+| 前端 | `src/views/AISettingsView.vue` | 模型配置、密钥保留或清除、连接测试 |
+| 测试与说明 | `tests/`、`docs/stage3/` | 回归与浏览器测试；接口、验收和演示步骤 |
+
+作业草稿生成和备考生成尚未实现，没有单独目录。教学网代交不在当前产品范围内。
 
 原型保留在 `/demo/dashboard`、`/demo/materials`、`/demo/replay`；`/test/hello` 可直接访问或刷新。原型重置仅清理原型浏览器状态，不删除正式数据库。
