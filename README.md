@@ -47,7 +47,7 @@ npm start
 
 ## 使用
 
-1. 资料收集：通过现有教学网 Chrome 导入助手、手动表单或 JSON 导入通知、作业、课件、课表和截止。这些内容会出现在看板的截止里，整理回放时也用来确认是哪一门课。来源与版本保留；附件仍只保存目录和链接。页面上可以打开看板和回放。
+1. 资料收集：通过现有教学网 Chrome 导入助手、手动表单或 JSON 导入通知、作业、课件、课表和截止。这些内容会出现在看板的截止里，整理回放时也用来确认是哪一门课。来源与版本保留。课件和附件文件写入本机资料目录，默认是 `.local-data/materials`，可在资料页改成其他文件夹。页面上可以打开看板和回放。
 2. 回放整理：展开「导入一讲字幕或视频」，选择视频或已有字幕，预览带时间的文字后确认保存。已有回放时这一条可以收起。需要同时整理画面时，再勾选视频画面。
 3. 打开已保存回放，点击“生成摘要”。未配置模型时用本地原文摘录，按章节前中后段选取代表性原文，不调用模型；不等同于语义总结。处理过程中可离开页面。
 4. 点击时间引用定位带时间的文字；可编辑摘要并保存新版本，查看旧版本或导出包含原文引用的 JSON。
@@ -111,7 +111,7 @@ python tools/backup.py
 | 层 | 路径 | 作用 |
 | --- | --- | --- |
 | 材料 | `browser-extension/` | 教学网采集 |
-| 材料 | `server/blackboard.py`、`server/domain.py`、`server/repository.py` | 校验与入库；课表、资料、截止和完成勾选 |
+| 材料 | `server/blackboard.py`、`server/domain.py`、`server/repository.py`、`server/material_files.py` | 校验与入库；课表、资料、截止、完成勾选，以及资料目录里的课件和附件 |
 | 材料 | `server/subtitles.py`、`server/speech.py`、`server/video_frames.py`、`server/replay_sources.py` | 字幕、语音转写、画面取样与来源 |
 | 生成 | `server/replays.py`、`server/summarizers.py`、`server/ai_settings.py` | 回放任务队列、摘录或模型适配器、模型配置 |
 | 调用 | `server/app.py` | 本机 API、来源校验和静态页面 |

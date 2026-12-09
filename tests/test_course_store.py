@@ -1,6 +1,9 @@
+import base64
 import copy
 from contextlib import closing
+import io
 import json
+import zipfile
 from pathlib import Path
 import tempfile
 import threading
@@ -158,6 +161,52 @@ class ApiTests(unittest.TestCase):
     def test_no_path_traversal_or_unknown_api(self):
         self.assertEqual(self.request('/../server/app.py')[0], 404)
         self.assertEqual(self.request('/api/missing')[0], 404)
+
+    def test_material_file_is_saved_in_the_chosen_directory(self):
+        from server.app import ROOT
+        self.request('/api/imports', fixture(), 'POST')
+        material = next(item for item in self.request('/api/catalog')[1]['materials'] if item['title'] == '第二次作业')
+        storage = self.request('/api/materials/storage')[1]
+        self.assertEqual(Path(storage['directory']).name, 'materials')
+        self.assertFalse(storage['custom'])
+        self.assertEqual(self.request('/api/materials/storage', {'directory': 'materials'}, 'POST')[0], 400)
+        self.assertEqual(self.request('/api/materials/storage', {'directory': str(ROOT / 'server')}, 'POST')[0], 400)
+        chosen = Path(self.temp.name) / 'slides'
+        self.assertTrue(self.request('/api/materials/storage', {'directory': str(chosen)}, 'POST')[1]['custom'])
+        payload = {'filename': '第1讲.txt', 'contentBase64': base64.b64encode('断言与测试'.encode()).decode(),
+                   'sourceUrl': 'https://course.pku.edu.cn/slides/1.txt'}
+        status, saved = self.request(f"/api/records/{material['id']}/files", payload, 'POST')
+        self.assertEqual(status, 201)
+        self.assertEqual(saved['pageCount'], 1)
+        self.assertTrue(next((chosen / 'se' / material['id']).glob('*')).is_file())
+        status, again = self.request(f"/api/records/{material['id']}/files", payload, 'POST')
+        self.assertEqual((status, again['duplicate'], again['id']), (200, True, saved['id']))
+        pages = self.request(f"/api/records/{material['id']}/files/{saved['id']}/pages")[1]
+        self.assertEqual(pages['pages'][0]['text'], '断言与测试')
+        stored = next(item for item in self.request('/api/catalog')[1]['materials'] if item['id'] == material['id'])
+        self.assertEqual(stored['files'][0]['id'], saved['id'])
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files", {'filename': '../x.txt', 'contentBase64': base64.b64encode(b'a').decode()}, 'POST')[0], 400)
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files", {'filename': 'tool.exe', 'contentBase64': base64.b64encode(b'a').decode()}, 'POST')[0], 400)
+        deadline = self.request('/api/catalog')[1]['deadlines'][0]
+        self.assertEqual(self.request(f"/api/records/{deadline['id']}/files", payload, 'POST')[0], 404)
+        key = self.request('/api/connector')[1]['pairingCode']
+        slide = io.BytesIO()
+        with zipfile.ZipFile(slide, 'w') as package:
+            package.writestr('ppt/slides/slide1.xml', '''<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:txBody><a:p><a:r><a:t>不变式</a:t></a:r></a:p></p:txBody></p:sld>''')
+        ppt = {'filename': '第2讲.pptx', 'contentBase64': base64.b64encode(slide.getvalue()).decode()}
+        denied = {'Content-Type': 'application/json', 'Origin': 'chrome-extension://test', 'X-Keji-Key': 'nope'}
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files", ppt, 'POST', denied)[0], 400)
+        allowed = {'Content-Type': 'application/json', 'Origin': 'chrome-extension://test', 'X-Keji-Key': key}
+        status, ppt_saved = self.request(f"/api/records/{material['id']}/files", ppt, 'POST', allowed)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files/{ppt_saved['id']}/pages")[1]['pages'][0]['text'], '不变式')
+        pdf = b'%PDF-1.1\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        pdf_body = {'filename': 'notes.pdf', 'contentBase64': base64.b64encode(pdf).decode()}
+        status, pdf_saved = self.request(f"/api/records/{material['id']}/files", pdf_body, 'POST')
+        self.assertEqual((status, pdf_saved['pageCount']), (201, 1))
+        self.assertFalse(self.request('/api/materials/storage', {'directory': ''}, 'POST')[1]['custom'])
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files/{saved['id']}")[0], 404)
 
 class BlackboardTests(unittest.TestCase):
     def test_snapshot_counts_and_source_course_must_match(self):

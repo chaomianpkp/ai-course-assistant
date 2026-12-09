@@ -9,14 +9,25 @@
 |GET /api/health|服务状态|启动检查|
 |GET /api/catalog|courses/materials/deadlines/schedules/collections|看板和资料页只读数据|
 |GET /api/connector|内存临时连接码|连接本机Chrome采集助手|
-|POST /api/blackboard/imports|教学网快照；inserted/updated/unchanged|仅保存用户确认的采集结果|
-|POST /api/imports|带来源的人工补充清单；同上计数|文字/JSON补充|
+|POST /api/blackboard/imports|教学网快照；`inserted/updated/unchanged`，以及 `materials:[{id,source}]`|仅保存用户确认的采集结果。返回的资料编号用于随后保存附件|
+|POST /api/imports|带来源的人工补充清单；同上计数和 `materials`|文字/JSON补充|
 |GET /api/records/{id}/history|历次版本及原始记录|来源与变化追溯|
+|GET /api/materials/storage|`directory`、`defaultDirectory`、`custom`|当前资料目录；默认是数据库旁边的 `materials`|
+|POST /api/materials/storage|`{directory}`；空字符串恢复默认|设置本机绝对路径并创建文件夹。不能放在项目源码里|
+|POST /api/records/{id}/files|`{filename,contentBase64,sourceUrl?}`|把课件或附件写入资料目录。新建 201，相同内容 200。单文件不超过 20MB|
+|GET /api/records/{id}/files/{fileId}|文件字节|从当前资料目录取回已保存的文件|
+|GET /api/records/{id}/files/{fileId}/pages|`pages:[{page,text}]`|能解析时的页码和页内文字。PDF 只记页数|
 |PATCH /api/deadlines/{id}|done布尔值|仅修改学生本地完成标记|
 
 导入完整字段由server/domain.py校验。稳定ID由记录类型、课程ID、来源URL、来源定位生成，与采集时间无关。所有导入先校验、后单事务保存，错误返回400且零写入。GET 只读目录，不改变教学网。资料导入使用 POST，与回放摘要任务分开。
 
 课表记录为schedules数组，含title、weekday（1至7）、startTime/endTime（HH:mm，北京时间）、periods、location、rawText、note、source。只记录课程页明确给出的每周安排，不推算日期和教学周次；未识别到课表时不编造记录。版本和来源规则与其他记录一致。
+
+## 资料文件
+
+课件和附件的文件字节保存在本机资料目录，元数据在同一 SQLite 的 `material_files`。目录默认是数据库旁边的 `materials`（也就是 `.local-data/materials`）。资料页可以改成另一个本机绝对路径；该选择写在数据库旁边的 `materials-dir.json`。更换目录后，新文件写入新位置，已保存的文件留在原文件夹。
+
+`GET /api/catalog` 的每条资料增加 `files`，包含 `id`、`filename`、`size`、`pageCount`、`sourceUrl`、`savedAt`，不含文件字节。允许的扩展名为 pdf、ppt、pptx、doc、docx、txt、md、png、jpg、zip。服务不向教学网发起下载，也不接收 Cookie。文件由资料页或教学网导入助手取得后提交。txt、md 和 pptx 会记下每页文字；PDF 只记下页数。导入助手单次最多保存 10 个附件，每个不超过 12MB。
 
 ## 生成任务
 

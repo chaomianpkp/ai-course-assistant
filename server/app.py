@@ -8,11 +8,12 @@ from pathlib import Path
 import re
 import sys
 import secrets
-from urllib.parse import urlsplit, unquote, parse_qs
+from urllib.parse import urlsplit, unquote, parse_qs, quote
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.domain import CourseImport, ValidationError
+from server.material_files import MaterialStore
 from server.repository import CourseRepository
 from server.replays import ReplayRepository, ReplayService, ConflictError, QueueFullError
 from server.subtitles import parse_replay
@@ -26,6 +27,7 @@ MAX_BODY = 2 * 1024 * 1024
 
 def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings=None, speech=None):
     connector_key = secrets.token_hex(16)
+    materials = MaterialStore(repository.path, ROOT)
     service = replay_service or ReplayService(ReplayRepository(repository))
     settings = ai_settings or AISettings(Path(repository.path).with_name('ai-config.json'), service)
     replays = service.repository
@@ -72,8 +74,28 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 if origin and origin not in {f'http://127.0.0.1:{self.server.server_port}', 'http://127.0.0.1:5173', f'http://localhost:{self.server.server_port}', 'http://localhost:5173'}:
                     return self.json_response(403, {'error':'连接码只能在本机课迹页面查看'})
                 return self.json_response(200, {'pairingCode':connector_key})
+            if path == '/api/materials/storage':
+                return self.json_response(200, materials.status())
             if path == '/api/catalog':
-                return self.json_response(200, dict(repository.catalog(), tasks=replays.tasks(), replays=replays.list()))
+                catalog = repository.catalog()
+                materials.attach(catalog['materials'])
+                return self.json_response(200, dict(catalog, tasks=replays.tasks(), replays=replays.list()))
+            match = re.fullmatch(r'/api/records/([a-f0-9]{24})/files/([a-f0-9]{24})/pages', path)
+            if match:
+                return self.json_response(200, materials.pages_of(*match.groups()))
+            match = re.fullmatch(r'/api/records/([a-f0-9]{24})/files/([a-f0-9]{24})', path)
+            if match:
+                target, media_type, filename = materials.open_file(*match.groups())
+                payload = target.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', media_type)
+                self.send_header('Content-Length', str(len(payload)))
+                self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(filename))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if path == '/api/capabilities':
                 return self.json_response(200, dict(service.capabilities(), audioTranscription=speech.status()['ready']))
             if path == '/api/speech':
@@ -166,6 +188,13 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     raw = self.read_payload('audio/wav', MAX_WAV_BYTES)
                     language = parse_qs(urlsplit(self.path).query).get('language', ['auto'])[0]
                     return self.json_response(200, {'cues': speech.transcribe(raw, language)})
+                if endpoint == '/api/materials/storage':
+                    return self.json_response(200, materials.set_directory(self.read_body()))
+                stored = re.fullmatch(r'/api/records/([a-f0-9]{24})/files', endpoint)
+                if stored:
+                    body = self.read_body(extension=self.headers.get('X-Keji-Key') is not None, maximum=29 * 1024 * 1024)
+                    result = materials.save(stored[1], body)
+                    return self.json_response(200 if result['duplicate'] else 201, result)
                 attach = re.fullmatch(r'/api/replays/([a-f0-9]{24})/captions', endpoint)
                 body = self.read_body(extension=endpoint == '/api/blackboard/imports',
                                       maximum=32 * 1024 * 1024 if attach or endpoint in ('/api/replays', '/api/replays/preview') else MAX_BODY)

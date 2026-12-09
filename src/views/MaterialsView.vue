@@ -1,10 +1,19 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useCourseStore } from '../composables/useCourseStore'
 import { usePlatform } from '../composables/usePlatform'
 import { useRouter } from '../router'
 
-const { data, importBundle, history, connector, load } = useCourseStore()
+const { data, importBundle, history, connector, load, materialStorage, setMaterialStorage, saveMaterialFile } = useCourseStore()
+const storage = ref(null)
+const directoryInput = ref('')
+const fileAccept = '.pdf,.ppt,.pptx,.doc,.docx,.txt,.md,.png,.jpg,.jpeg,.zip'
+onMounted(async () => {
+  try {
+    storage.value = await materialStorage()
+    directoryInput.value = storage.value.directory
+  } catch (e) { error.value = e.message }
+})
 const { state } = usePlatform()
 const { push } = useRouter()
 const pairingCode = ref('')
@@ -17,6 +26,7 @@ const keyword = ref('')
 const category = ref('all')
 const jsonText = ref('')
 const busy = ref(false)
+const settingDirectory = ref(false)
 const message = ref('')
 const error = ref('')
 const expanded = ref('')
@@ -59,6 +69,66 @@ async function readFile(event) {
   try { jsonText.value = await file.text() }
   catch { error.value = '文件读取失败，请重新选择。' }
 }
+function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  return btoa(binary)
+}
+function localName(title, url) {
+  let fromUrl = ''
+  try { fromUrl = decodeURIComponent(new URL(url).pathname.split('/').pop() || '') } catch { fromUrl = '' }
+  let name = (title || fromUrl || '附件').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 150)
+  if (!/\.(pdf|pptx?|docx?|txt|md|png|jpe?g|zip)$/i.test(name)) {
+    const ext = (fromUrl.match(/\.(pdf|pptx?|docx?|txt|md|png|jpe?g|zip)$/i) || [''])[0]
+    name += ext
+  }
+  return name
+}
+async function saveBytes(id, filename, buffer, sourceUrl) {
+  if (buffer.byteLength > 20 * 1024 * 1024) throw new Error('文件超过 20MB，请先拆分后再保存。')
+  const payload = { filename, contentBase64: toBase64(buffer) }
+  if (sourceUrl) payload.sourceUrl = sourceUrl
+  const result = await saveMaterialFile(id, payload)
+  message.value = result.duplicate ? `${filename} 已在资料目录中。` : `已保存到资料目录：${filename}`
+}
+async function applyDirectory(directory) {
+  settingDirectory.value = true
+  message.value = error.value = ''
+  try {
+    storage.value = await setMaterialStorage(directory)
+    directoryInput.value = storage.value.directory
+    message.value = storage.value.custom ? '之后保存的文件会写入这个目录。已保存的文件仍留在原来的目录。' : '已改回数据库旁边的默认资料目录。'
+  } catch (e) { error.value = e.message }
+  finally { settingDirectory.value = false }
+}
+async function downloadAttachment(item, file) {
+  busy.value = true
+  message.value = error.value = ''
+  let buffer
+  try {
+    const response = await fetch(file.url)
+    if (!response.ok) throw new Error('无法读取链接')
+    buffer = await response.arrayBuffer()
+  } catch {
+    error.value = '浏览器读不到这个链接。教学网附件请在导入助手中确认导入，或在下面选择已经下载的文件。'
+    busy.value = false
+    return
+  }
+  try { await saveBytes(item.id, localName(file.title, file.url), buffer, file.url) }
+  catch (e) { error.value = e.message }
+  finally { busy.value = false }
+}
+async function saveLocalFile(item, event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  busy.value = true
+  message.value = error.value = ''
+  try { await saveBytes(item.id, file.name, await file.arrayBuffer(), item.source?.url || '') }
+  catch (e) { error.value = e.message }
+  finally { busy.value = false }
+}
 async function showHistory(id) {
   expanded.value = id
   versions.value = []
@@ -71,14 +141,14 @@ async function showHistory(id) {
   <main class="page">
     <p class="kicker">资料收集</p>
     <h1>先把这门课的材料收进来</h1>
-    <p class="lead">这里收进的通知、作业和课件，会出现在看板的截止里。整理回放时，也用来确认是哪一门课。还没有材料时，用下面的教学网采集、手动添加或清单导入。</p>
+    <p class="lead">这里收进的通知、作业和课件，会出现在看板的截止里。课件和附件可以保存到本机资料目录。整理回放时，也用来确认是哪一门课。还没有材料时，用下面的教学网采集、手动添加或清单导入。</p>
     <div class="actions"><button class="primary" type="button" @click="push('/')">去看板</button><button class="ghost" type="button" @click="push('/replay')">去整理回放</button></div>
     <section v-if="replaySources.length" aria-label="课程字幕资料"><div class="section-title"><h2>课程字幕资料</h2><button class="ghost" @click="push('/replay')">导入回放字幕</button></div><div class="stack"><article v-for="item in replaySources" :key="item.id" class="material"><span class="badge pine">{{ courseName(item.courseId) }}</span><h3>{{ item.title }}</h3><p class="meta">{{ item.filename }} · {{ item.cueCount }} 段原文 · {{ item.latestVersion ? '已保存摘要' : '待整理' }}</p><button class="cite" @click="push(`/replay?id=${item.id}`)">查看字幕、摘要与来源 →</button></article></div></section>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <section class="detail import-box" aria-label="教学网导入">
       <h2>从北大教学网导入</h2>
-      <p>打开已登录的课程页面，使用“课迹教学网导入助手”采集并核对，再输入连接码保存。课件仅导入目录与链接。</p>
+      <p>打开已登录的课程页面，使用“课迹教学网导入助手”采集并核对，再输入连接码保存。确认导入后，助手会把课件和附件下载到下面的资料目录。Cookie 留在浏览器里。</p>
       <div class="actions"><a class="ghost" href="https://course.pku.edu.cn/" target="_blank" rel="noopener noreferrer">打开教学网 ↗</a><button class="primary" @click="copyConnection">复制导入连接码</button><button class="ghost" :disabled="data.loading" @click="load">刷新导入结果</button></div>
       <details><summary>首次安装导入助手</summary><p>在Chrome扩展管理页开启开发者模式，选择“加载已解压的扩展程序”，选项目中的 browser-extension 文件夹。只需安装一次；每次采集均由你点击触发。</p><p>连接码只用于本机课迹，重启服务后失效。助手不读取Cookie、成绩或已提交作业正文。</p></details>
       <article v-for="sync in syncs" :key="sync.courseId" class="sync-summary">
@@ -88,6 +158,16 @@ async function showHistory(id) {
         <p class="meta" v-if="sync.sections.notices.count === 0">本次成功检查通知栏，未见通知。</p>
       </article>
       <p v-if="!syncs.length" class="meta">尚无本课程的教学网采集记录。</p>
+    </section>
+    <section class="detail import-box" aria-label="资料目录">
+      <h2>资料目录</h2>
+      <p>课件、讲义和附件保存在这个文件夹。默认在数据库旁边的 materials。更换目录后，新文件写入新位置，已经保存的文件仍留在原文件夹。</p>
+      <p v-if="storage" class="meta">当前目录：{{ storage.directory }}</p>
+      <label>本机文件夹<input v-model="directoryInput" spellcheck="false" placeholder="例如 D:\keji-materials" /></label>
+      <div class="actions">
+        <button class="primary" type="button" :disabled="settingDirectory || !directoryInput.trim()" @click="applyDirectory(directoryInput.trim())">使用此目录</button>
+        <button class="ghost" type="button" :disabled="settingDirectory || !storage?.custom" @click="applyDirectory('')">恢复默认目录</button>
+      </div>
     </section>
     <details class="detail import-box">
       <summary>添加课程材料</summary>
@@ -122,7 +202,9 @@ async function showHistory(id) {
         <h3>{{ item.title }}</h3><p class="meta">来源：{{ item.source.title }} · {{ item.source.locator || '全文' }}</p>
         <p v-if="item.dueInfo?.note" class="note" :class="item.dueInfo.conflict ? 'block' : ''">{{ item.dueInfo.note }}</p>
         <p class="source-content">{{ item.content }}</p>
-        <ul v-if="item.attachments?.length" class="attachment-list"><li v-for="file in item.attachments" :key="file.url"><a :href="file.url" target="_blank" rel="noopener noreferrer">{{ file.title }} ↗</a></li></ul>
+        <ul v-if="item.attachments?.length" class="attachment-list"><li v-for="file in item.attachments" :key="file.url"><a :href="file.url" target="_blank" rel="noopener noreferrer">{{ file.title }} ↗</a> <button class="ghost" type="button" :disabled="busy" @click="downloadAttachment(item, file)">下载到资料目录</button></li></ul>
+        <ul v-if="item.files?.length" class="attachment-list"><li v-for="file in item.files" :key="file.id"><a :href="`/api/records/${item.id}/files/${file.id}`">{{ file.filename }}</a><span class="meta"> {{ Math.ceil(file.size / 1024) }} KB<span v-if="file.pageCount"> · {{ file.pageCount }} 页</span></span></li></ul>
+        <label class="file-label">选择本机文件保存到资料目录<input type="file" :accept="fileAccept" :disabled="busy" @change="saveLocalFile(item, $event)" /></label>
         <details v-if="item.dueInfo?.evidence?.length"><summary>查看截止依据</summary><p v-for="(v,index) in item.dueInfo.evidence" :key="index" class="meta">{{ v.source }}：{{ v.text }} {{ v.inferredYear ? '（年份按采集日期推定）' : '' }}</p></details>
         <div class="actions"><a class="cite" :href="item.source.url" target="_blank" rel="noopener noreferrer">打开原始来源 ↗</a><button class="ghost" @click="showHistory(item.id)">查看历史版本</button></div>
         <div v-if="expanded === item.id" class="version-list">

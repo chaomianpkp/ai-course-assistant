@@ -1,0 +1,242 @@
+"""Course files live in a local directory. This server never fetches the teaching site and never accepts cookies."""
+import base64
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import zipfile
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from xml.etree import ElementTree
+
+from server.domain import ValidationError, source_of
+
+MAX_FILE_BYTES = 20 * 1024 * 1024
+SUFFIXES = {'.pdf', '.ppt', '.pptx', '.doc', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.zip'}
+MEDIA_TYPES = {
+    '.pdf': 'application/pdf', '.ppt': 'application/vnd.ms-powerpoint',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8',
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.zip': 'application/zip',
+}
+
+
+class MaterialStore:
+    def __init__(self, db_path, project_root):
+        self.db_path = Path(db_path)
+        self.project_root = Path(project_root).resolve()
+        self.config_path = self.db_path.with_name('materials-dir.json')
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db, db:
+            db.execute('''
+                CREATE TABLE IF NOT EXISTS material_files (
+                    id TEXT PRIMARY KEY, record_id TEXT NOT NULL, filename TEXT NOT NULL,
+                    relative_path TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                    media_type TEXT NOT NULL, source_url TEXT NOT NULL, page_count INTEGER,
+                    pages TEXT NOT NULL, saved_at TEXT NOT NULL, UNIQUE(record_id, sha256))
+            ''')
+
+    def connect(self):
+        db = sqlite3.connect(self.db_path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def default_directory(self):
+        return (self.db_path.parent / 'materials').resolve()
+
+    def directory(self):
+        if self.config_path.is_file():
+            try:
+                raw = json.loads(self.config_path.read_text(encoding='utf-8')).get('directory', '')
+                if isinstance(raw, str) and raw.strip():
+                    return self._validate_directory(raw)
+            except (OSError, ValueError, ValidationError):
+                pass
+        return self.default_directory()
+
+    def status(self):
+        path = self.directory()
+        path.mkdir(parents=True, exist_ok=True)
+        default = self.default_directory()
+        return {'directory': str(path), 'defaultDirectory': str(default), 'custom': path != default}
+
+    def set_directory(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get('directory', ''), str):
+            raise ValidationError('请提供资料目录')
+        raw = body['directory'].strip()
+        if not raw:
+            self.config_path.unlink(missing_ok=True)
+            return self.status()
+        path = self._validate_directory(raw)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise ValidationError('无法创建该资料目录，请确认这是本机文件夹且服务可以写入') from None
+        if path == self.default_directory():
+            self.config_path.unlink(missing_ok=True)
+        else:
+            temporary = self.config_path.with_suffix('.json.tmp')
+            temporary.write_text(json.dumps({'directory': str(path)}, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(self.config_path)
+        return self.status()
+
+    def save(self, record_id, body):
+        if not isinstance(body, dict):
+            raise ValidationError('文件请求必须是 JSON 对象')
+        record = self._material(record_id)
+        filename = self._filename(body.get('filename'))
+        data = self._bytes(body.get('contentBase64'))
+        source_url = body.get('sourceUrl', '')
+        if source_url:
+            if not isinstance(source_url, str):
+                raise ValidationError('附件来源链接无效')
+            source_url = source_of({'source': {'url': source_url, 'title': filename, 'locator': ''}})['url']
+        elif 'sourceUrl' in body and source_url != '':
+            raise ValidationError('附件来源链接无效')
+        digest = hashlib.sha256(data).hexdigest()
+        file_id = hashlib.sha256(f'{record_id}:{digest}'.encode()).hexdigest()[:24]
+        relative = Path(record['courseId']) / record_id / f'{file_id}{Path(filename).suffix.lower()}'
+        target = self._place(relative)
+        pages = extract_pages(filename, data)
+        now = datetime.now(timezone.utc).isoformat()
+        page_count = len(pages) or None
+        with closing(self.connect()) as db, db:
+            existing = db.execute('SELECT * FROM material_files WHERE record_id=? AND sha256=?', (record_id, digest)).fetchone()
+            if existing:
+                return dict(self._public(existing), duplicate=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            db.execute(
+                'INSERT INTO material_files VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                (file_id, record_id, filename, relative.as_posix(), len(data), digest,
+                 MEDIA_TYPES[Path(filename).suffix.lower()], source_url, page_count,
+                 json.dumps(pages, ensure_ascii=False), now))
+        return {'id': file_id, 'filename': filename, 'size': len(data), 'pageCount': page_count,
+                'sourceUrl': source_url, 'savedAt': now, 'duplicate': False}
+
+    def attach(self, materials):
+        with closing(self.connect()) as db:
+            rows = list(db.execute('SELECT * FROM material_files ORDER BY saved_at, id'))
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row['record_id'], []).append(self._public(row))
+        for item in materials:
+            item['files'] = grouped.get(item['id'], [])
+
+    def pages_of(self, record_id, file_id):
+        row = self._file_row(record_id, file_id)
+        return {'id': row['id'], 'filename': row['filename'], 'pageCount': row['page_count'],
+                'pages': json.loads(row['pages'])}
+
+    def open_file(self, record_id, file_id):
+        row = self._file_row(record_id, file_id)
+        path = self._place(Path(row['relative_path']))
+        if not path.is_file():
+            raise KeyError('该文件不在当前资料目录中，可能仍留在更换前的文件夹')
+        return path, row['media_type'], row['filename']
+
+    def _material(self, record_id):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT course_id, kind FROM records WHERE id=?', (record_id,)).fetchone()
+        if not row or row['kind'] != 'material':
+            raise KeyError('资料不存在')
+        return {'courseId': row['course_id']}
+
+    def _file_row(self, record_id, file_id):
+        self._material(record_id)
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT * FROM material_files WHERE id=? AND record_id=?', (file_id, record_id)).fetchone()
+        if not row:
+            raise KeyError('资料文件不存在')
+        return row
+
+    def _place(self, relative):
+        root = self.directory().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        target = (root / relative).resolve()
+        if root != target and root not in target.parents:
+            raise ValidationError('文件路径超出资料目录')
+        return target
+
+    def _validate_directory(self, raw):
+        if len(raw) > 240:
+            raise ValidationError('资料目录路径过长')
+        path = Path(raw)
+        if not path.is_absolute():
+            raise ValidationError('资料目录必须是本机绝对路径')
+        try:
+            resolved = path.resolve()
+        except OSError:
+            raise ValidationError('资料目录无法识别') from None
+        if resolved.exists() and not resolved.is_dir():
+            raise ValidationError('资料目录必须是文件夹')
+        data_root = (self.project_root / '.local-data').resolve()
+        inside_project = resolved == self.project_root or self.project_root in resolved.parents
+        inside_data = resolved == data_root or data_root in resolved.parents
+        if inside_project and not inside_data:
+            raise ValidationError('资料目录不能放在项目源码中，请改到 .local-data 下或其他本机位置')
+        return resolved
+
+    @staticmethod
+    def _filename(name):
+        if not isinstance(name, str):
+            raise ValidationError('文件名无效')
+        name = name.strip()
+        if not name or name != Path(name).name or len(name) > 180 or '..' in name:
+            raise ValidationError('文件名不能包含路径')
+        if Path(name).suffix.lower() not in SUFFIXES:
+            raise ValidationError('只能保存 pdf、ppt、pptx、doc、docx、txt、md、png、jpg、zip')
+        return name
+
+    @staticmethod
+    def _bytes(encoded):
+        if not isinstance(encoded, str) or len(encoded) > (MAX_FILE_BYTES * 4 // 3) + 4:
+            raise ValidationError('文件内容无效或超过20MB')
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            raise ValidationError('文件内容不是有效的 Base64') from None
+        if not data or len(data) > MAX_FILE_BYTES:
+            raise ValidationError('文件不能为空，且不能超过20MB')
+        return data
+
+    @staticmethod
+    def _public(row):
+        return {'id': row['id'], 'filename': row['filename'], 'size': row['size'], 'pageCount': row['page_count'],
+                'sourceUrl': row['source_url'], 'savedAt': row['saved_at']}
+
+
+def extract_pages(filename, data):
+    suffix = Path(filename).suffix.lower()
+    try:
+        if suffix in {'.txt', '.md'}:
+            return [{'page': 1, 'text': data.decode('utf-8')[:8000]}]
+        if suffix == '.pptx':
+            return pptx_pages(data)
+        if suffix == '.pdf':
+            count = pdf_page_count(data)
+            return [{'page': index, 'text': ''} for index in range(1, count + 1)]
+    except (OSError, UnicodeError, ValueError, zipfile.BadZipFile, ElementTree.ParseError):
+        return []
+    return []
+
+
+def pptx_pages(data):
+    pages = []
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        names = [name for name in package.namelist() if re.fullmatch(r'ppt/slides/slide\d+\.xml', name)]
+        names.sort(key=lambda name: int(re.search(r'\d+', Path(name).stem).group()))
+        for index, name in enumerate(names[:200], 1):
+            root = ElementTree.fromstring(package.read(name))
+            texts = [node.text.strip() for node in root.iter() if node.tag.endswith('}t') and node.text and node.text.strip()]
+            pages.append({'page': index, 'text': '\n'.join(texts)[:8000]})
+    return pages
+
+
+def pdf_page_count(data):
+    sample = data.decode('latin1', errors='ignore')
+    return min(len(re.findall(r'/Type\s*/Page(?!s)\b', sample)), 500)

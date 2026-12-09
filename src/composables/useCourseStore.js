@@ -51,6 +51,21 @@ async function setTaskDone(id, done) {
   if (record) record.done = result.done
 }
 
+async function materialStorage() {
+  return request('/api/materials/storage')
+}
+
+async function setMaterialStorage(directory) {
+  return request('/api/materials/storage', { method: 'POST', body: JSON.stringify({ directory }) })
+}
+
+async function saveMaterialFile(id, payload) {
+  const result = await request(`/api/records/${id}/files`, { method: 'POST', body: JSON.stringify(payload) })
+  await load()
+  if (data.error) throw new Error(`文件已保存，但刷新列表失败：${data.error}`)
+  return result
+}
+
 export function useCourseStore() {
-  return { data, load, importBundle, setDone, setTaskDone, connector: () => request('/api/connector'), history: (id) => request(`/api/records/${id}/history`) }
+  return { data, load, importBundle, setDone, setTaskDone, materialStorage, setMaterialStorage, saveMaterialFile, connector: () => request('/api/connector'), history: (id) => request(`/api/records/${id}/history`) }
 }
