@@ -41,7 +41,7 @@ export async function testSpeechFlow(page, base, check) {
   const openForm = async () => { if (!(await form.evaluate(el => el.open))) await form.locator('summary').click() }
   const formText = form.getByLabel('字幕内容（也可粘贴）')
 
-  await check('tutorial is reachable from settings, sidebar and replay and the spoken MP4 downloads', async () => {
+  await check('sample video stays on the guide page and replay no longer links it from the sidebar', async () => {
     await page.goto(base + '/settings/ai')
     await page.getByRole('link', { name: '多模态使用教程与有声示例 →' }).click()
     await expect(page.getByRole('heading', { name: '多模态使用教程', exact: true })).toBeVisible()
@@ -51,8 +51,9 @@ export async function testSpeechFlow(page, base, check) {
     assert.ok((await asset.body()).length > 30000)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
     await page.getByRole('link', { name: '打开回放整理 →' }).click()
-    await expect(page.getByRole('link', { name: /打开多模态使用教程/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: /多模态使用教程/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: '多模态使用教程' })).toHaveCount(0)
+    await openForm()
+    await expect(page.getByText('选择这节课的视频，或已有字幕。')).toBeVisible()
   })
 
   await check('an existing frame-only replay can transcribe, review and attach its original audio', async () => {

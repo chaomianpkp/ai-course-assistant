@@ -69,9 +69,10 @@ async function showHistory(id) {
 
 <template>
   <main class="page">
-    <p class="kicker">资料收集 · 第三阶段</p>
-    <h1>把课程材料和出处一起收好</h1>
-    <p class="lead">从已登录的教学网课程采集通知、作业与课件目录，预览后保存到课迹。也可以手动补充材料。</p>
+    <p class="kicker">资料收集</p>
+    <h1>先把这门课的材料收进来</h1>
+    <p class="lead">这里收进的通知、作业和课件，会出现在看板的截止里。整理回放时，也用来确认是哪一门课。还没有材料时，用下面的教学网采集、手动添加或清单导入。</p>
+    <div class="actions"><button class="primary" type="button" @click="push('/')">去看板</button><button class="ghost" type="button" @click="push('/replay')">去整理回放</button></div>
     <section v-if="replaySources.length" aria-label="课程字幕资料"><div class="section-title"><h2>课程字幕资料</h2><button class="ghost" @click="push('/replay')">导入回放字幕</button></div><div class="stack"><article v-for="item in replaySources" :key="item.id" class="material"><span class="badge pine">{{ courseName(item.courseId) }}</span><h3>{{ item.title }}</h3><p class="meta">{{ item.filename }} · {{ item.cueCount }} 段原文 · {{ item.latestVersion ? '已保存摘要' : '待整理' }}</p><button class="cite" @click="push(`/replay?id=${item.id}`)">查看字幕、摘要与来源 →</button></article></div></section>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>

@@ -24,6 +24,19 @@ const busy = ref(false)
 const error = ref('')
 const note = ref('')
 const preview = ref(null)
+const expanded = ref(true)
+watch(() => data.loaded, (loaded) => {
+  if (loaded) expanded.value = data.replays.length === 0
+}, { once: true })
+watch(() => data.replays.length, (count, previous) => {
+  if (!data.loaded) return
+  if (count === 0) expanded.value = true
+  else if (previous === 0) expanded.value = false
+})
+function toggleImport(event) {
+  event.preventDefault()
+  expanded.value = !expanded.value
+}
 const isNew = computed(() => form.courseId === '__new__' || !data.courses.length)
 const canPreview = computed(() => !transcribing.value && (useVideo.value || useCaptions.value) &&
   (!useVideo.value || sampled.value) && (!useCaptions.value || captionDraft.value.content.trim()))
@@ -114,8 +127,9 @@ async function save() {
 </script>
 
 <template>
-  <details class="detail replay-import" :open="!data.replays.length">
-    <summary>导入一讲字幕或视频</summary>
+  <details class="detail replay-import" :open="expanded">
+    <summary @click="toggleImport">导入一讲字幕或视频</summary>
+    <p class="import-hint">选择这节课的视频，或已有字幕。预览后能看到带时间的文字，确认后再保存。还没配置模型时，保存后可以用本地整理，再把要点确认成学习任务。</p>
     <form @submit.prevent="check">
       <fieldset :disabled="busy">
         <fieldset class="source-choices"><legend>导入来源（可多选）</legend>
@@ -146,7 +160,7 @@ async function save() {
           <label>原始回放链接（可选）<input v-model="form.sourceUrl" type="url" maxlength="2000" placeholder="https://…" /></label>
           <label v-if="!useVideo && useCaptions">回放总时长（秒，可选）<input v-model="form.duration" type="number" min="0.001" max="86400" step="0.001" /></label>
           <template v-if="useCaptions">
-            <label>字幕来源<select v-model="captionMethod"><option value="file">导入 SRT / VTT 或粘贴字幕</option><option value="speech">从视频声音生成字幕</option></select></label>
+            <label>字幕来源<select v-model="captionMethod"><option value="file">导入已有字幕或粘贴</option><option value="speech">从视频声音生成字幕</option></select></label>
             <label v-if="captionMethod === 'file'">选择字幕文件<input type="file" accept=".srt,.vtt" @change="readFile" /></label>
             <label>字幕文件名<input v-model="captionDraft.filename" required maxlength="200" /></label>
           </template>
@@ -174,6 +188,7 @@ async function save() {
 </template>
 
 <style scoped>
+.import-hint { margin: 12px 0 0; color: var(--color-muted); font-size: 14px; line-height: 1.7; }
 .video-samples { display: flex; gap: .6rem; overflow-x: auto; }
 .video-samples figure { flex: 0 0 150px; margin: 0; }
 .video-samples img { width: 100%; }

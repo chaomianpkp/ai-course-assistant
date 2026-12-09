@@ -216,7 +216,7 @@ try {
     await expect(fused.locator('img')).toBeVisible()
   })
   await check('confirmed task keeps its original image and works on a narrow screen', async () => {
-    await detail.getByRole('button', { name: /^确认加入学习任务/ }).click()
+    await detail.getByRole('button', { name: /^确认成学习任务/ }).click()
     await expect(btn(detail, '已加入学习任务')).toBeVisible()
     await btn(detail, '回到看板').click()
     await page.getByText('查看已确认知识点和引用', { exact: true }).click()

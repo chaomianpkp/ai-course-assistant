@@ -12,7 +12,7 @@
 材料（课表、课件、回放原件）
   → 进程内生成（回放任务队列与摘要适配器）
     → 调用层（本机 REST；校验来源；记录学生操作）
-      → 前端（五个功能页面）
+      → 前端（看板、资料、回放与设置）
 ```
 
 | 层 | 做 | 不做 | 现有位置 |
@@ -20,7 +20,7 @@
 | 材料 | 拉取并保存课表、资料、回放原件，保留出处和版本 | 写作业草稿、改确认状态、调用模型 | 采集在 `browser-extension/`。入库在 `server/blackboard.py`、`server/domain.py`、`server/repository.py`。字幕、语音转写、画面和来源在 `server/subtitles.py`、`server/speech.py`、`server/video_frames.py`、`server/replay_sources.py` |
 | 生成 | 回放摘要在进程内排队。本地摘录，或使用任务提交时捕获的模型配置。来源时间与原文由服务端按字幕或画面 ID 解析。失败时保留上一版。作业和备考以后新增任务类型，仍在这个进程里排队 | 覆盖历史摘要或学习任务完成状态、把模型错误记成成功、替用户确认 | `server/replays.py` 的任务队列，`server/summarizers.py` 的摘录与模型适配器，`server/ai_settings.py` 的模型配置 |
 | 调用 | 提供本机 `/api`。接受导入和生成请求。检查结果能否交给前端。把勾选和确认写入学生状态 | 把终端日志当接口返回、替用户确认、代交教学网、在浏览器里保存模型密钥 | `server/app.py` |
-| 前端 | 渲染接口返回的数据。把导入、生成、勾选和确认发给 `/api` | 写提示词、直接请求模型 | `src/views/` 中的看板、资料、回放、作业、备考页面。另有设置页、演示页和 `/test/hello`，不属于这五个功能 |
+| 前端 | 渲染接口返回的数据。把导入、生成、勾选和确认发给 `/api` | 写提示词、直接请求模型 | 正式页面是 `src/views/` 中的看板、资料、回放和设置。作业、备考、演示页和 `/test/hello` 不在导航和路由中 |
 
 材料、生成结果和学生状态放在同一个 SQLite：`.local-data/courses.sqlite3`。资料和截止在 `records`、`history`，截止勾选在 `student_state`。回放原文、画面、摘要版本、生成任务、学习任务分别在 `replays`、`replay_frames`、`replay_versions`、`replay_jobs`、`learning_tasks`。这样沿用现有库，不必拆成三个目录。重新生成只追加摘要版本，不改确认和勾选。没有出处的摘要，调用层不采纳。
 

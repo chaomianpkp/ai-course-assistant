@@ -1,61 +1,42 @@
 <script setup>
 import { computed, watch, onMounted } from 'vue'
-import AssignmentsView from './views/AssignmentsView.vue'
 import DashboardView from './views/DashboardView.vue'
-import HelloView from './views/HelloView.vue'
 import MaterialsView from './views/MaterialsView.vue'
-import PrepView from './views/PrepView.vue'
 import ReplayView from './views/ReplayView.vue'
-import ReplayGuideView from './views/ReplayGuideView.vue'
 import AISettingsView from './views/AISettingsView.vue'
-import ReplayDemoView from './views/ReplayDemoView.vue'
-import DashboardDemoView from './views/DashboardDemoView.vue'
-import MaterialsDemoView from './views/MaterialsDemoView.vue'
+import ReplayGuideView from './views/ReplayGuideView.vue'
 import { useCourseStore } from './composables/useCourseStore'
 import { usePlatform } from './composables/usePlatform'
 import { formatToday } from './data/catalog'
 import { useRouter } from './router'
 
 const nav = [
-  { to: '/', label: '课程看板', hint: '时间、教室、截止' },
-  { to: '/materials', label: '资料收集', hint: '课件、书和相关课' },
-  { to: '/replay', label: '回放整理', hint: '语音、字幕与画面' },
-  { to: '/guide/replay', label: '多模态使用教程', hint: '有声示例与操作步骤' },
-  { to: '/settings/ai', label: 'AI 服务设置', hint: '连接模型、测试与教程' },
-  { to: '/assignments', label: '作业辅导（原型）', hint: '来源和可确认草稿' },
-  { to: '/prep', label: '备考（原型）', hint: '大纲、旧题、模拟' },
+  { to: '/', label: '课程看板', hint: '课表、截止、学习任务' },
+  { to: '/materials', label: '资料收集', hint: '通知、作业和课件' },
+  { to: '/replay', label: '回放整理', hint: '视频、字幕和要点' },
+  { to: '/settings/ai', label: 'AI 服务设置', hint: '连接模型与本地整理' },
 ]
 
 const views = {
   '/': DashboardView,
   '/materials': MaterialsView,
   '/replay': ReplayView,
-  '/guide/replay': ReplayGuideView,
   '/settings/ai': AISettingsView,
-  '/assignments': AssignmentsView,
-  '/prep': PrepView,
-  '/test/hello': HelloView,
-  '/demo/dashboard': DashboardDemoView,
-  '/demo/materials': MaterialsDemoView,
-  '/demo/replay': ReplayDemoView,
+  '/guide/replay': ReplayGuideView,
 }
 
 const titles = {
   '/': '课程看板',
   '/materials': '资料收集',
   '/replay': '回放整理',
-  '/guide/replay': '多模态使用教程',
   '/settings/ai': 'AI 服务设置',
-  '/assignments': '作业辅导',
-  '/prep': '备考',
-  '/test/hello': 'hello world',
+  '/guide/replay': '回放导入说明',
 }
 
 const { path, push } = useRouter()
-const { state, courses: demoCourses, resetDemo } = usePlatform()
+const { state } = usePlatform()
 const { data, load } = useCourseStore()
-const isLive = computed(() => ['/', '/materials', '/replay', '/guide/replay', '/settings/ai'].includes(path.value))
-const courses = computed(() => isLive.value ? data.courses : demoCourses)
+const courses = computed(() => data.courses)
 onMounted(load)
 watch([path, () => data.courses.length], () => {
   if (state.courseId !== 'all' && !courses.value.some((c) => c.id === state.courseId)) state.courseId = 'all'
@@ -98,11 +79,6 @@ function open(to) {
           <small>{{ item.hint }}</small>
         </button>
       </nav>
-      <div class="rail-foot">
-        <p>第三阶段 · 看板、资料与回放保存在本机。作业辅导和备考仍为原型。</p>
-        <button type="button" @click="resetDemo">重置原型状态</button>
-        <button class="hello-link" type="button" @click="open('/test/hello')">/test/hello</button>
-      </div>
     </aside>
 
     <div class="stage">
@@ -118,15 +94,16 @@ function open(to) {
           </select>
         </label>
       </header>
-      <div v-if="isLive && data.error" class="page"><p class="note block" role="alert">{{ data.error }}</p><button class="ghost" @click="load">重新连接</button></div>
+      <div v-if="data.error" class="page"><p class="note block" role="alert">{{ data.error }}</p><button class="ghost" @click="load">重新连接</button></div>
       <component :is="view" v-if="view" />
       <main v-else class="page">
         <p class="kicker">课迹</p>
         <h1>没有这个页面</h1>
-        <p class="lead">地址没有对应的功能。可以回到课程看板，或打开 /test/hello。</p>
+        <p class="lead">地址没有对应的功能。可以回到课程看板，或从资料收集、回放整理继续。</p>
         <div class="actions">
           <button class="primary" type="button" @click="open('/')">回到看板</button>
-          <button class="ghost" type="button" @click="open('/test/hello')">打开 hello world</button>
+          <button class="ghost" type="button" @click="open('/materials')">去资料收集</button>
+          <button class="ghost" type="button" @click="open('/replay')">去回放整理</button>
         </div>
       </main>
     </div>
