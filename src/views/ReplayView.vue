@@ -58,6 +58,7 @@ const shownCues = computed(() => filteredCues.value.slice(cuePage.value * 50, (c
 const courseName = id => data.courses.find(c => c.id === id)?.name || id
 const modeLabel = value => ({ local: '本地原文摘录', ai: 'AI 生成 · 待核对', manual: '人工编辑' }[value] || value)
 const statusLabel = value => ({ queued: '排队中', running: '正在整理', succeeded: '整理完成', failed: '整理失败' }[value] || '待整理')
+const isBehind = detail => detail?.job?.status === 'succeeded' && detail.job.resultVersion > (detail.versions?.[0]?.version || 0)
 const time = value => {
   const secs = Math.floor(value)
   return [Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60].map(x => String(x).padStart(2, '0')).join(':')
@@ -85,7 +86,7 @@ async function refreshDetail(reset = false) {
   try {
     const detail = await request(`/api/replays/${id}`)
     if (ticket !== generation || disposed) return
-    const wasProcessing = ['queued', 'running'].includes(selected.value?.job?.status)
+    const wasProcessing = ['queued', 'running'].includes(selected.value?.job?.status) || isBehind(selected.value)
     selected.value = detail
     if (reset) {
       modalities.value = [...available.value]
@@ -96,7 +97,8 @@ async function refreshDetail(reset = false) {
       result.value = detail.result
       chosen.value = detail.result?.chapters.map(c => c.id) || []
     }
-    if (['queued', 'running'].includes(detail.job?.status)) pollTimer = setTimeout(() => refreshDetail(), 1000)
+    // A detail older than the job it reports leaves the replay list stale as well: keep polling, then reload the list.
+    if (['queued', 'running'].includes(detail.job?.status) || isBehind(detail)) pollTimer = setTimeout(() => refreshDetail(), 1000)
     else if (wasProcessing) await load()
   } catch (e) { if (ticket === generation) error.value = `${e.message} 可点击“刷新结果”重新连接。` }
   finally { if (ticket === generation) detailLoading.value = false }

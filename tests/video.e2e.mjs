@@ -182,6 +182,47 @@ try {
     await detail.getByLabel('摘要版本').selectOption('1')
     await expect(detail.locator('.summary-chapter img')).toHaveCount(1)
   })
+  await check('a stale detail snapshot does not strand the page on the old version', async () => {
+    const detailPath = /\/api\/replays\/[0-9a-f]{24}$/
+    const before = await api('/api/replays/' + combinedId)
+    let served = false
+    await page.route(detailPath, async route => {
+      if (served) return route.continue()
+      served = true
+      // The job has finished, but versions and result are still the ones from before it committed.
+      await route.fulfill({ json: { ...before, job: { ...before.job, status: 'succeeded', resultVersion: before.versions[0].version + 1 } } })
+    })
+    try {
+      // The previous job was rejected, so the button reads 重试整理 until this request is accepted.
+      await detail.getByRole('button', { name: /^(重新生成新版本|重试整理)$/ }).click()
+      await expectVersion(3)
+    } finally {
+      await page.unroute(detailPath)
+    }
+    assert.ok(served)
+  })
+  await check('catching up from a stale snapshot refreshes the replay list too', async () => {
+    const detailPath = /\/api\/replays\/[0-9a-f]{24}$/
+    const before = await api('/api/replays/' + combinedId)
+    let served = false
+    await page.route(detailPath, async route => {
+      if (served) return route.continue()
+      served = true
+      // The job has finished, but this detail is still the one from before it committed.
+      await route.fulfill({ json: { ...before, job: { ...before.job, status: 'succeeded', resultVersion: before.versions[0].version + 1 } } })
+    })
+    const catalogs = []
+    const count = request => { if (request.url().endsWith('/api/catalog')) catalogs.push(request.url()) }
+    page.on('request', count)
+    try {
+      await btn(detail, '刷新结果').click()
+      await expect.poll(() => catalogs.length, { timeout: 10000 }).toBeGreaterThan(0)
+    } finally {
+      page.off('request', count)
+      await page.unroute(detailPath)
+    }
+    assert.ok(served)
+  })
   await check('merge separately saved video and subtitles and link every citation to the right recording', async () => {
     await openForm()
     await choice(form, '视频画面').uncheck()
