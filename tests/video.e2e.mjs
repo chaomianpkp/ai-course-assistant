@@ -8,6 +8,7 @@ import path from 'node:path'
 import { chromium } from 'playwright'
 import { expect } from 'playwright/test'
 import { testSpeechFlow } from './speech-flow.mjs'
+import { loginStudent } from './e2e-support.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const file = path.resolve(process.argv[2] || path.join(import.meta.dirname, 'sampling-demo.webm'))
@@ -58,6 +59,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1150, height: 900 } })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  await loginStudent(page, base)
   const form = page.locator('.replay-import')
   const detail = page.locator('.replay-detail')
   const list = page.getByRole('region', { name: '回放列表' })

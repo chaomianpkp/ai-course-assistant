@@ -5,6 +5,7 @@ import MaterialsView from './views/MaterialsView.vue'
 import ReplayView from './views/ReplayView.vue'
 import AISettingsView from './views/AISettingsView.vue'
 import ReplayGuideView from './views/ReplayGuideView.vue'
+import LoginView from './views/LoginView.vue'
 import { useCourseStore } from './composables/useCourseStore'
 import { usePlatform } from './composables/usePlatform'
 import { formatToday } from './data/catalog'
@@ -35,7 +36,7 @@ const titles = {
 
 const { path, push } = useRouter()
 const { state } = usePlatform()
-const { data, load } = useCourseStore()
+const { data, load, logout } = useCourseStore()
 const courses = computed(() => data.courses)
 onMounted(load)
 watch([path, () => data.courses.length], () => {
@@ -55,6 +56,15 @@ watch(
 function open(to) {
   push(to)
 }
+
+async function signOut() {
+  try {
+    await logout()
+    state.courseId = 'all'
+  } catch (error) {
+    data.error = `退出失败：${error.message}`
+  }
+}
 </script>
 
 <template>
@@ -67,7 +77,7 @@ function open(to) {
           <em>可追溯的课程辅导</em>
         </div>
       </div>
-      <nav class="nav" aria-label="功能">
+      <nav v-if="data.user" class="nav" aria-label="功能">
         <button
           v-for="item in nav"
           :key="item.to"
@@ -79,33 +89,50 @@ function open(to) {
           <small>{{ item.hint }}</small>
         </button>
       </nav>
+      <div v-if="data.user" class="rail-foot">
+        <p>当前学生</p>
+        <strong class="account">{{ data.user.email }}</strong>
+        <button type="button" @click="signOut">退出登录</button>
+      </div>
     </aside>
 
     <div class="stage">
-      <header class="topbar">
-        <p>2026 秋季学期 · {{ todayLabel }}</p>
-        <label class="course-select">
-          查看课程
-          <select v-model="state.courseId" aria-label="按课程筛选">
-            <option value="all">全部课程</option>
-            <option v-for="course in courses" :key="course.id" :value="course.id">
-              {{ course.name }}
-            </option>
-          </select>
-        </label>
-      </header>
-      <div v-if="data.error" class="page"><p class="note block" role="alert">{{ data.error }}</p><button class="ghost" @click="load">重新连接</button></div>
-      <component :is="view" v-if="view" />
-      <main v-else class="page">
-        <p class="kicker">课迹</p>
-        <h1>没有这个页面</h1>
-        <p class="lead">地址没有对应的功能。可以回到课程看板，或从资料收集、回放整理继续。</p>
-        <div class="actions">
-          <button class="primary" type="button" @click="open('/')">回到看板</button>
-          <button class="ghost" type="button" @click="open('/materials')">去资料收集</button>
-          <button class="ghost" type="button" @click="open('/replay')">去回放整理</button>
-        </div>
-      </main>
+      <template v-if="data.user">
+        <header class="topbar">
+          <p>2026 秋季学期 · {{ todayLabel }}</p>
+          <label class="course-select">
+            查看课程
+            <select v-model="state.courseId" aria-label="按课程筛选">
+              <option value="all">全部课程</option>
+              <option v-for="course in courses" :key="course.id" :value="course.id">
+                {{ course.name }}
+              </option>
+            </select>
+          </label>
+        </header>
+        <div v-if="data.error" class="page"><p class="note block" role="alert">{{ data.error }}</p><button class="ghost" @click="load">重新连接</button></div>
+        <component :is="view" v-if="view" />
+        <main v-else class="page">
+          <p class="kicker">课迹</p>
+          <h1>没有这个页面</h1>
+          <p class="lead">地址没有对应的功能。可以回到课程看板，或从资料收集、回放整理继续。</p>
+          <div class="actions">
+            <button class="primary" type="button" @click="open('/')">回到看板</button>
+            <button class="ghost" type="button" @click="open('/materials')">去资料收集</button>
+            <button class="ghost" type="button" @click="open('/replay')">去回放整理</button>
+          </div>
+        </main>
+      </template>
+      <main v-else-if="!data.ready" class="page"><p class="lead">正在连接本地课程服务…</p></main>
+      <LoginView v-else />
     </div>
   </div>
 </template>
+
+<style scoped>
+.rail-foot .account {
+  overflow-wrap: anywhere;
+  color: #f6f1e8;
+  font-weight: 600;
+}
+</style>

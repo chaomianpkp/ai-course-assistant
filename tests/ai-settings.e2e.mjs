@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { loginStudent } from './e2e-support.mjs'
 
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright')
@@ -42,7 +43,6 @@ server.stderr.on('data', data => { serverLog += data })
 server.on('error', error => { serverLog += error.message })
 const checks = [], errors = []
 const check = async (name, fn) => { await fn(); checks.push(name); console.log(`PASS ${name}`) }
-const get = async endpoint => (await fetch(`${base}${endpoint}`)).json()
 try {
   for (let i = 0; i < 60; i++) {
     if (server.exitCode !== null) throw new Error(serverLog)
@@ -54,6 +54,8 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 }, locale: 'zh-CN' })
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
+  const get = async endpoint => (await (await page.request.get(`${base}${endpoint}`)).json())
+  await loginStudent(page, base)
   await page.goto(`${base}/settings/ai`)
   await check('settings load and optional model discovery with full endpoint', async () => {
     await page.getByLabel('API 地址', { exact: true }).fill(`${modelBase}/chat/completions`)

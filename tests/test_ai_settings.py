@@ -15,6 +15,7 @@ from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ConflictError, ReplayRepository, ReplayService
 from server.summarizers import ExtractiveSummarizer, GenerationError, normalize_base_url
+from support import login
 
 
 class SettingsFixture(unittest.TestCase):
@@ -226,11 +227,12 @@ class AISettingsApiTests(SettingsFixture):
         def close():
             self.http.shutdown(); self.http.server_close(); thread.join()
         self.addCleanup(close)
+        self.session = login(f'http://127.0.0.1:{self.http.server_port}')
 
     def request(self, endpoint='/api/settings/ai', body=None, headers=None):
         req = Request(f'http://127.0.0.1:{self.http.server_port}{endpoint}',
                       data=json.dumps(body).encode() if body is not None else None,
-                      headers={'Content-Type': 'application/json', **(headers or {})})
+                      headers={'Content-Type': 'application/json', **self.session, **(headers or {})})
         try:
             with urlopen(req, timeout=5) as response: return response.status, json.load(response)
         except HTTPError as error:

@@ -1,6 +1,20 @@
 import { reactive } from 'vue'
 
-const data = reactive({ courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loading: false, loaded: false, error: '' })
+const data = reactive({ user: null, courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loading: false, loaded: false, ready: false, error: '' })
+
+// Sign-out and expired sessions must leave no course content in memory for the next student.
+function clear() {
+  Object.assign(data, { user: null, courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loaded: false, error: '' })
+}
+
+// Other open tabs keep rendering course content after one tab signs out, so tell them to clear as well.
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('keji-auth') : null
+channel?.addEventListener('message', event => { if (event.data === 'signed-out') clear() })
+
+function clearEverywhere() {
+  clear()
+  channel?.postMessage('signed-out')
+}
 
 export async function request(path, options = {}) {
   const controller = new AbortController()
@@ -8,7 +22,16 @@ export async function request(path, options = {}) {
   try {
     const response = await fetch(path, { ...options, signal: controller.signal, headers: { 'Content-Type': 'application/json', ...options.headers } })
     const body = await response.json().catch(() => ({ error: '服务没有返回有效数据，请检查本地课程服务。' }))
-    if (!response.ok) throw new Error(body.error || '请求失败，请重试。')
+    if (!response.ok) {
+      if (response.status === 401 && path !== '/api/auth/login') {
+        // A tab that was never signed in must not sign out tabs that are: its 401 can be older than their login.
+        if (data.user) clearEverywhere()
+        else clear()
+      }
+      const failure = new Error(body.error || '请求失败，请重试。')
+      failure.status = response.status
+      throw failure
+    }
     return body
   } catch (error) {
     if (error.name === 'AbortError') throw new Error('请求超时，请检查连接后重试；已保存的数据会保留。')
@@ -23,13 +46,36 @@ async function load() {
   data.loading = true
   data.error = ''
   try {
-    const catalog = await request('/api/catalog')
-    Object.assign(data, catalog, { loaded: true })
+    data.user = (await request('/api/auth/me')).user
+    Object.assign(data, await request('/api/catalog'), { loaded: true })
   } catch (error) {
-    data.error = error.message
+    if (error.status !== 401) data.error = error.message
   } finally {
     data.loading = false
+    data.ready = true
   }
+}
+
+async function login(email, password) {
+  data.error = ''
+  await request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
+  await load()
+}
+
+async function register(email, password) {
+  data.error = ''
+  await request('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) })
+  await login(email, password)
+}
+
+async function logout() {
+  try {
+    await request('/api/auth/logout', { method: 'POST' })
+  } catch (error) {
+    // The cookie is HttpOnly, so a failed request leaves the session valid: stay signed in and report it.
+    if (error.status !== 401) throw error
+  }
+  clearEverywhere()
 }
 
 async function importBundle(bundle) {
@@ -52,5 +98,5 @@ async function setTaskDone(id, done) {
 }
 
 export function useCourseStore() {
-  return { data, load, importBundle, setDone, setTaskDone, connector: () => request('/api/connector'), history: (id) => request(`/api/records/${id}/history`) }
+  return { data, load, login, register, logout, importBundle, setDone, setTaskDone, connector: () => request('/api/connector'), history: (id) => request(`/api/records/${id}/history`) }
 }

@@ -15,6 +15,7 @@ from server.app import handler_for
 from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ConflictError, QueueFullError, ReplayRepository, ReplayService
+from support import login
 from server.subtitles import parse_replay, parse_subtitles
 from server.summarizers import ExtractiveSummarizer, GenerationError, OpenAICompatibleSummarizer, validate_summary
 
@@ -352,6 +353,7 @@ class ReplayApiTests(RepositoryFixture):
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.close)
+        self.session = login(f'http://127.0.0.1:{self.http.server_port}')
 
     def close(self):
         self.http.shutdown()
@@ -362,7 +364,7 @@ class ReplayApiTests(RepositoryFixture):
     def request(self, path, body=None, method='GET', headers=None):
         req = Request(f'http://127.0.0.1:{self.http.server_port}{path}',
                       data=json.dumps(body).encode() if body is not None else None,
-                      headers={'Content-Type': 'application/json', **(headers or {})}, method=method)
+                      headers={'Content-Type': 'application/json', **self.session, **(headers or {})}, method=method)
         try:
             with urlopen(req, timeout=5) as response: return response.status, json.load(response)
         except HTTPError as error:
