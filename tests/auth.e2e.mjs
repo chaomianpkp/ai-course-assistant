@@ -99,6 +99,26 @@ try {
     await second.close()
   })
 
+  await check('未登录标签页迟到的 401 不会把已登录的标签页踢下线', async () => {
+    const second = await context.newPage()
+    second.on('pageerror', error => errors.push(error.message))
+    // The server answers 401 at once; hold that response until the other tab has finished signing in.
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    await second.route('**/api/auth/me', async route => { const response = await route.fetch(); await gate; await route.fulfill({ response }) })
+    const opening = second.goto(`${base}/`)
+    await second.waitForRequest(request => request.url().endsWith('/api/auth/me'))
+    await signIn()
+    release()
+    await opening
+    await second.getByRole('heading', { name: '登录课迹' }).waitFor()
+    await dashboard.waitFor()
+    assert.equal(await page.locator('.rail-foot .account').textContent(), email)
+    await second.close()
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await loginHeading.waitFor()
+  })
+
   await check('服务不可达时点退出不会假装已退出', async () => {
     await signIn()
     await page.route('**/api/auth/logout', route => route.abort())

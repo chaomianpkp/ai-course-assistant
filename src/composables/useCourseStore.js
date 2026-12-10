@@ -23,7 +23,11 @@ export async function request(path, options = {}) {
     const response = await fetch(path, { ...options, signal: controller.signal, headers: { 'Content-Type': 'application/json', ...options.headers } })
     const body = await response.json().catch(() => ({ error: '服务没有返回有效数据，请检查本地课程服务。' }))
     if (!response.ok) {
-      if (response.status === 401 && path !== '/api/auth/login') clearEverywhere()
+      if (response.status === 401 && path !== '/api/auth/login') {
+        // A tab that was never signed in must not sign out tabs that are: its 401 can be older than their login.
+        if (data.user) clearEverywhere()
+        else clear()
+      }
       const failure = new Error(body.error || '请求失败，请重试。')
       failure.status = response.status
       throw failure
