@@ -140,7 +140,9 @@ class ReplayRepository:
         return frames
 
     def list(self):
-        with closing(self.courses.connect()) as db:
+        # One read transaction: versions and jobs must match the rows they are read for.
+        with closing(self.courses.connect()) as db, db:
+            db.execute('BEGIN')
             rows = db.execute('SELECT * FROM replays ORDER BY created_at DESC,id').fetchall()
             result = []
             for row in rows:
@@ -164,7 +166,9 @@ class ReplayRepository:
                 'modalities': json.loads(row['modalities']) if row['modalities'] else None}
 
     def get(self, replay_id):
-        with closing(self.courses.connect()) as db:
+        # One read transaction: a job committing a new version must not be seen half-applied.
+        with closing(self.courses.connect()) as db, db:
+            db.execute('BEGIN')
             row = db.execute('SELECT * FROM replays WHERE id=?', (replay_id,)).fetchone()
             if not row:
                 raise KeyError('回放不存在')
@@ -172,17 +176,21 @@ class ReplayRepository:
                         for v in db.execute('SELECT version,provider,created_at FROM replay_versions WHERE replay_id=? ORDER BY version DESC', (replay_id,))]
             result = dict(json.loads(row['data']), createdAt=row['created_at'], versions=versions,
                           job=self._last_job(db, replay_id))
-            result['result'] = self.version(replay_id, versions[0]['version']) if versions else None
+            result['result'] = self._version(db, replay_id, versions[0]['version']) if versions else None
             task = db.execute('SELECT id FROM learning_tasks WHERE replay_id=?', (replay_id,)).fetchone()
             result['taskId'] = task['id'] if task else None
             return result
 
+    @staticmethod
+    def _version(db, replay_id, version):
+        row = db.execute('SELECT * FROM replay_versions WHERE replay_id=? AND version=?', (replay_id, version)).fetchone()
+        if not row:
+            raise KeyError('摘要版本不存在')
+        return dict(json.loads(row['data']), version=row['version'], provider=row['provider'], createdAt=row['created_at'])
+
     def version(self, replay_id, version):
         with closing(self.courses.connect()) as db:
-            row = db.execute('SELECT * FROM replay_versions WHERE replay_id=? AND version=?', (replay_id, version)).fetchone()
-            if not row:
-                raise KeyError('摘要版本不存在')
-            return dict(json.loads(row['data']), version=row['version'], provider=row['provider'], createdAt=row['created_at'])
+            return self._version(db, replay_id, version)
 
     def recover_jobs(self):
         with closing(self.courses.connect()) as db, db:

@@ -96,7 +96,9 @@ async function refreshDetail(reset = false) {
       result.value = detail.result
       chosen.value = detail.result?.chapters.map(c => c.id) || []
     }
-    if (['queued', 'running'].includes(detail.job?.status)) pollTimer = setTimeout(() => refreshDetail(), 1000)
+    // Keep polling when the detail is older than the job it reports, so a stale read cannot strand the page.
+    const behind = detail.job?.status === 'succeeded' && detail.job.resultVersion > (detail.versions[0]?.version || 0)
+    if (['queued', 'running'].includes(detail.job?.status) || behind) pollTimer = setTimeout(() => refreshDetail(), 1000)
     else if (wasProcessing) await load()
   } catch (e) { if (ticket === generation) error.value = `${e.message} 可点击“刷新结果”重新连接。` }
   finally { if (ticket === generation) detailLoading.value = false }
