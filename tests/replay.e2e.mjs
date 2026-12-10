@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { loginStudent } from './e2e-support.mjs'
 
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright')
@@ -33,12 +34,13 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
+  await loginStudent(page, base)
   await page.goto(`${base}/replay`)
   await check('empty state and explicit demo import', async () => {
     await page.getByRole('button', { name: '填入合成示例' }).click()
     await page.getByRole('button', { name: '校验并预览字幕' }).click()
     await page.getByText('已识别 16 段字幕', { exact: false }).waitFor()
-    assert.equal((await (await fetch(`${base}/api/catalog`)).json()).replays.length, 0)
+    assert.equal((await (await page.request.get(`${base}/api/catalog`)).json()).replays.length, 0)
     await page.getByRole('button', { name: '确认导入字幕', exact: true }).click()
     await page.getByRole('button', { name: '生成摘要', exact: true }).waitFor()
   })
@@ -49,7 +51,7 @@ try {
     await page.locator('.line.active').waitFor()
     const active = await page.locator('.line.active').textContent()
     assert.ok(active.length > 20)
-    assert.equal((await (await fetch(`${base}/api/catalog`)).json()).tasks.length, 0)
+    assert.equal((await (await page.request.get(`${base}/api/catalog`)).json()).tasks.length, 0)
   })
   await check('editable versions and retained original', async () => {
     await page.getByRole('button', { name: '编辑摘要', exact: true }).click()
@@ -83,7 +85,7 @@ try {
     await page.getByRole('button', { name: '已加入学习任务', exact: true }).waitFor()
     await page.reload()
     await page.getByRole('button', { name: '已加入学习任务', exact: true }).waitFor()
-    assert.equal((await (await fetch(`${base}/api/catalog`)).json()).tasks.length, 1)
+    assert.equal((await (await page.request.get(`${base}/api/catalog`)).json()).tasks.length, 1)
   })
   await page.screenshot({ path: path.join(root, 'test-results/replay-desktop.png'), fullPage: true })
   await check('dashboard completion and version backlink', async () => {

@@ -19,6 +19,7 @@ from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ReplayRepository, ReplayService
 from server.speech import LocalSpeech, SpeechUnavailable
+from support import login
 
 
 def wav_bytes(frames=16000, rate=16000, sample=32):
@@ -94,11 +95,13 @@ class SpeechHttpTests(unittest.TestCase):
         self.addCleanup(http.shutdown)
         Thread(target=http.serve_forever, daemon=True).start()
         self.base = 'http://127.0.0.1:' + str(http.server_port)
+        self.session = login(self.base)
 
     def call(self, path, data=None, **headers):
         if isinstance(data, dict):
             data = json.dumps(data).encode()
             headers['Content-Type'] = 'application/json'
+        headers = {**self.session, **headers}
         try:
             response = urlopen(Request(self.base + path, data, headers), timeout=5)
         except HTTPError as error:
