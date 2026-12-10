@@ -210,6 +210,38 @@ class ReplayStoreTests(RepositoryFixture):
         self.assertEqual(detail['result']['version'], 1)
         self.assertEqual(self.repo.get(self.rid)['result']['version'], 2)
 
+    def test_list_is_one_snapshot_while_a_job_commits(self):
+        self.summarized()
+        job, _ = self.repo.create_job(self.rid, 'local', 25)
+        pending = ExtractiveSummarizer().summarize(self.repo.get(self.rid))
+        reached, resume, paused = threading.Event(), threading.Event(), []
+        self.addCleanup(resume.set)
+        original = self.repo._last_job
+
+        def pausing(db, replay_id):
+            # Hold the first list read between a row's version count and its job lookup.
+            if not paused:
+                paused.append(True)
+                reached.set()
+                resume.wait(5)
+            return original(db, replay_id)
+
+        self.repo._last_job = pausing
+        listing = {}
+        reader = threading.Thread(target=lambda: listing.update(replays=self.repo.list()), daemon=True)
+        reader.start()
+        self.assertTrue(reached.wait(5))
+        writer = threading.Thread(target=lambda: self.repo.save_result(self.rid, pending, 'local', job_id=job['id']), daemon=True)
+        writer.start()
+        writer.join(1)
+        resume.set()
+        reader.join(5)
+        writer.join(15)
+        self.repo._last_job = original
+        # The row either shows the finished job with its new version count or the queued job with the old one.
+        self.assertEqual((listing['replays'][0]['latestVersion'], listing['replays'][0]['job']['status']), (1, 'queued'))
+        self.assertEqual(self.repo.list()[0]['latestVersion'], 2)
+
 
 class ServiceTests(RepositoryFixture):
     def test_ten_jobs_use_at_most_five_default_workers(self):
