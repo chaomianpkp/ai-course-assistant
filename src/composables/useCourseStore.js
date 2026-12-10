@@ -4,7 +4,16 @@ const data = reactive({ user: null, courses: [], materials: [], deadlines: [], s
 
 // Sign-out and expired sessions must leave no course content in memory for the next student.
 function clear() {
-  Object.assign(data, { user: null, courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loaded: false })
+  Object.assign(data, { user: null, courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loaded: false, error: '' })
+}
+
+// Other open tabs keep rendering course content after one tab signs out, so tell them to clear as well.
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('keji-auth') : null
+channel?.addEventListener('message', event => { if (event.data === 'signed-out') clear() })
+
+function clearEverywhere() {
+  clear()
+  channel?.postMessage('signed-out')
 }
 
 export async function request(path, options = {}) {
@@ -14,7 +23,7 @@ export async function request(path, options = {}) {
     const response = await fetch(path, { ...options, signal: controller.signal, headers: { 'Content-Type': 'application/json', ...options.headers } })
     const body = await response.json().catch(() => ({ error: '服务没有返回有效数据，请检查本地课程服务。' }))
     if (!response.ok) {
-      if (response.status === 401) clear()
+      if (response.status === 401 && path !== '/api/auth/login') clearEverywhere()
       const failure = new Error(body.error || '请求失败，请重试。')
       failure.status = response.status
       throw failure
@@ -58,9 +67,11 @@ async function register(email, password) {
 async function logout() {
   try {
     await request('/api/auth/logout', { method: 'POST' })
-  } finally {
-    clear()
+  } catch (error) {
+    // The cookie is HttpOnly, so a failed request leaves the session valid: stay signed in and report it.
+    if (error.status !== 401) throw error
   }
+  clearEverywhere()
 }
 
 async function importBundle(bundle) {

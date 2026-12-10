@@ -58,8 +58,12 @@ function open(to) {
 }
 
 async function signOut() {
-  await logout()
-  state.courseId = 'all'
+  try {
+    await logout()
+    state.courseId = 'all'
+  } catch (error) {
+    data.error = `退出失败：${error.message}`
+  }
 }
 </script>
 

@@ -86,6 +86,31 @@ try {
     assert.equal((await page.request.get(`${base}/api/catalog`)).status(), 401)
   })
 
+  await check('一个标签页退出后，其他已打开的标签页立即回到登录页', async () => {
+    await signIn()
+    const second = await context.newPage()
+    second.on('pageerror', error => errors.push(error.message))
+    await second.goto(`${base}/`)
+    await second.getByRole('heading', { name: '先看接下来要完成什么' }).waitFor()
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await loginHeading.waitFor()
+    await second.getByRole('heading', { name: '登录课迹' }).waitFor()
+    assert.ok(!(await second.content()).includes('软件工程'))
+    await second.close()
+  })
+
+  await check('服务不可达时点退出不会假装已退出', async () => {
+    await signIn()
+    await page.route('**/api/auth/logout', route => route.abort())
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await page.getByRole('alert').filter({ hasText: '退出失败' }).waitFor()
+    assert.equal(await page.locator('.rail-foot .account').textContent(), email)
+    await page.unroute('**/api/auth/logout')
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await loginHeading.waitFor()
+    assert.equal(await page.getByRole('alert').count(), 0)
+  })
+
   await check('错误密码给出明确提示，不显示哈希或内部错误', async () => {
     const other = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
     const guest = await other.newPage()
