@@ -24,7 +24,7 @@ Windows x64 完整版使用 `课迹_语音字幕与多模态整理版.zip`。解
 python server/app.py
 ```
 
-打开 <http://127.0.0.1:8765>。服务只监听本机，数据保存到 `.local-data/courses.sqlite3`。这不是公网多人版本。Windows 启动日志在 `.runtime/`；前台命令用 Ctrl+C 退出。后台启动器记录 `.runtime/server.pid`，可在任务管理器中核对该进程后结束。
+打开 <http://127.0.0.1:8765>，先用邮箱和密码注册、登录。服务只监听本机，课程数据和账号都保存到 `.local-data/courses.sqlite3`，密码只存哈希。这不是公网多人版本，账号之间也还没有隔离数据。Windows 启动日志在 `.runtime/`；前台命令用 Ctrl+C 退出。后台启动器记录 `.runtime/server.pid`，可在任务管理器中核对该进程后结束。
 
 可选导入明确标注的合成示例（不会代替用户确认学习任务）：
 
@@ -114,8 +114,9 @@ python tools/backup.py
 | 材料 | `server/blackboard.py`、`server/domain.py`、`server/repository.py` | 校验与入库；课表、资料、截止和完成勾选 |
 | 材料 | `server/subtitles.py`、`server/speech.py`、`server/video_frames.py`、`server/replay_sources.py` | 字幕、语音转写、画面取样与来源 |
 | 生成 | `server/replays.py`、`server/summarizers.py`、`server/ai_settings.py` | 回放任务队列、摘录或模型适配器、模型配置 |
-| 调用 | `server/app.py` | 本机 API、来源校验和静态页面 |
+| 调用 | `server/app.py`、`server/auth.py` | 本机 API、来源校验、账号与会话、静态页面 |
 | 前端 | `src/views/DashboardView.vue`、`MaterialsView.vue`、`ReplayView.vue`、`src/components/ReplayImport.vue` | 看板、资料、回放与字幕导入 |
+| 前端 | `src/views/LoginView.vue` | 注册、登录；未登录时不加载课程数据 |
 | 前端 | （当前导航不进入） | 作业、备考、演示页和 `/test/hello` 不再作为页面路由 |
 | 前端 | `src/views/AISettingsView.vue` | 模型配置、密钥保留或清除、连接测试 |
 | 测试与说明 | `tests/`、`docs/stage3/` | 回归与浏览器测试；接口、验收和演示步骤 |
