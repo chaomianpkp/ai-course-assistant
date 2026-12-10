@@ -1,3 +1,4 @@
+import base64
 import json
 from contextlib import closing
 from http.server import ThreadingHTTPServer
@@ -147,7 +148,13 @@ class AuthApiTests(unittest.TestCase):
                 self.assertEqual((status, body), (401, {'error': '请先登录'}))
         writes = [('/api/imports', BUNDLE, 'POST'), ('/api/replays', {'courseId': 'se'}, 'POST'),
                   ('/api/courses', {'id': 'se', 'name': '软件工程'}, 'POST'),
-                  ('/api/speech/transcribe?language=zh', None, 'POST'), ('/api/deadlines/' + 'f' * 24, {'done': True}, 'PATCH')]
+                  ('/api/replays/preview', {}, 'POST'), ('/api/replays/merge', {}, 'POST'),
+                  ('/api/replays/' + 'f' * 24 + '/captions', {}, 'POST'), ('/api/replays/' + 'f' * 24 + '/jobs', {}, 'POST'),
+                  ('/api/replays/' + 'f' * 24 + '/tasks', {}, 'POST'), ('/api/settings/ai', {}, 'POST'),
+                  ('/api/settings/ai/test', {}, 'POST'), ('/api/settings/ai/models', {}, 'POST'),
+                  ('/api/speech/transcribe?language=zh', None, 'POST'), ('/api/deadlines/' + 'f' * 24, {'done': True}, 'PATCH'),
+                  ('/api/tasks/' + 'f' * 24, {'done': True}, 'PATCH'),
+                  ('/api/replays/' + 'f' * 24 + '/summary', {'baseVersion': 1}, 'PATCH')]
         for path, body, method in writes:
             with self.subTest(path=path):
                 status, answer, _ = self.call(path, body, method, raw=b'RIFF' if body is None else None)
@@ -156,6 +163,21 @@ class AuthApiTests(unittest.TestCase):
         session = login(self.base)
         self.assertEqual(self.call('/api/catalog', headers=session)[1]['courses'], [])
         self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', session)[0], 200)
+
+    def test_captions_need_a_session_and_still_attach_with_one(self):
+        session = login(self.base)
+        self.assertEqual(self.call('/api/courses', {'id': 'se', 'name': '软件工程'}, 'POST', session)[0], 201)
+        video = {'courseId': 'se', 'title': '原回放', 'filename': 'old.mp4', 'sourceKind': 'video', 'durationSeconds': 5,
+                 'frames': [{'time': 2, 'jpeg': base64.b64encode(b'\xff\xd8\xff\xdbsource\xff\xd9').decode()}],
+                 'sampling': {'mode': 'uniform', 'start': 1, 'end': 3, 'limit': 1}}
+        status, created, _ = self.call('/api/replays', video, 'POST', session)
+        self.assertEqual(status, 201)
+        captions = {'filename': 'new.srt', 'content': '1\n00:00:00,800 --> 00:00:02,000\n口述\n'}
+        status, body, _ = self.call(f'/api/replays/{created["id"]}/captions', captions, 'POST')
+        self.assertEqual((status, body), (401, {'error': '请先登录'}))
+        self.assertEqual(len(self.call('/api/replays', headers=session)[1]['replays']), 1)
+        self.assertEqual(self.call(f'/api/replays/{created["id"]}/captions', captions, 'POST', session)[0], 201)
+        self.assertEqual(len(self.call('/api/replays', headers=session)[1]['replays']), 3)
 
     def test_wrong_password_is_explicit_and_throttled_without_leaking(self):
         self.call('/api/auth/register', {'email': 'student@example.edu', 'password': PASSWORD}, 'POST')

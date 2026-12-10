@@ -205,7 +205,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     language = parse_qs(urlsplit(self.path).query).get('language', ['auto'])[0]
                     return self.json_response(200, {'cues': speech.transcribe(raw, language)})
                 attach = re.fullmatch(r'/api/replays/([a-f0-9]{24})/captions', endpoint)
-                if not attach and endpoint != '/api/blackboard/imports':
+                if endpoint != '/api/blackboard/imports':
                     self.require_user()
                 body = self.read_body(extension=endpoint == '/api/blackboard/imports',
                                       maximum=32 * 1024 * 1024 if attach or endpoint in ('/api/replays', '/api/replays/preview') else MAX_BODY)
