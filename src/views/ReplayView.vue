@@ -18,26 +18,30 @@ const modalities = ref([])
 const available = computed(() => [...new Set((selected.value?.cues || []).map(c => c.kind === 'frame' ? 'frame' : 'subtitle'))])
 const isVideo = computed(() => modalities.value.includes('frame'))
 const modalityLabel = kind => kind === 'frame' ? '视频画面' : '字幕'
+function versionSources(value) {
+  if (!value?.modalities) return ''
+  const names = value.modalities.map(modalityLabel)
+  const file = (value.chapters || []).flatMap(chapter => chapter.pages || []).find(page => page.filename)
+  if (file) names.push(`课件《${file.filename}》`)
+  return names.join('、')
+}
 const result = ref(null)
 const capabilities = ref(null)
 const checkingCapabilities = ref(true)
 const aiConfigured = computed(() => capabilities.value?.aiConfigured === true)
-const provider = ref('local')
+const provider = ref('')
 const summaryMode = computed({
   get() {
-    if (!modalities.value.length) return ''
+    if (!aiConfigured.value || !modalities.value.length) return ''
     if (!isVideo.value) return provider.value
     return modalities.value.includes('subtitle') ? 'joint' : 'visual'
   },
   set(mode) {
     modalities.value = mode === 'joint' ? ['frame', 'subtitle'] : [mode === 'visual' ? 'frame' : 'subtitle']
-    provider.value = mode === 'local' ? 'local' : 'ai'
+    provider.value = 'ai'
   },
 })
-watch(isVideo, enabled => {
-  if (enabled) provider.value = 'ai'
-  else if (!aiConfigured.value) provider.value = 'local'
-}, { flush: 'sync' })
+watch(aiConfigured, configured => { provider.value = configured ? 'ai' : '' }, { flush: 'sync' })
 const error = ref('')
 const message = ref('')
 const busy = ref(false)
@@ -97,7 +101,7 @@ async function refreshDetail(reset = false) {
     selected.value = detail
     if (reset) {
       modalities.value = [...available.value]
-      provider.value = isVideo.value ? 'ai' : 'local'
+      provider.value = aiConfigured.value ? 'ai' : ''
     }
     error.value = ''
     if (!editing.value && viewingVersion.value === 'latest') {
@@ -227,7 +231,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
         <section v-if="result" aria-label="回放摘要">
           <div class="section-title knowledge-head"><h2>章节与知识点</h2><div class="actions"><button class="primary" :disabled="busy || versionLoading || !chosen.length || !!selected.taskId" @click="confirmTask">{{ selected.taskId ? '已加入学习任务' : `确认成学习任务（${chosen.length} 个知识点）` }}</button><label>摘要版本<select v-model="viewingVersion" :disabled="editing || busy" @change="loadVersion"><option value="latest">最新版本</option><option v-for="v in selected.versions" :key="v.version" :value="String(v.version)">v{{ v.version }} · {{ modeLabel(v.provider) }}</option></select></label></div></div>
           <p class="meta">v{{ result.version }} · {{ modeLabel(result.provider) }} · {{ new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) }}（北京时间）</p>
-          <p v-if="result.modalities" class="meta">此版本使用：{{ result.modalities.map(modalityLabel).join('、') }}</p>
+          <p v-if="result.modalities" class="meta">此版本使用：{{ versionSources(result) }}</p>
           <form v-if="editing" @submit.prevent="saveEdit">
             <div v-for="(chapter, index) in draft" :key="index" class="edit-chapter"><label>章节 {{ index + 1 }} 标题<input v-model="chapter.title" required maxlength="160" /></label><label>知识点摘要<textarea v-model="chapter.summary" rows="5" required maxlength="5000" /></label><p class="meta">保留此章节原有字幕引用，请确保修改内容仍有原文依据。</p></div>
             <div class="actions"><button class="primary" :disabled="busy">保存为新版本</button><button type="button" class="ghost" :disabled="busy" @click="editing = false">取消编辑</button></div>
@@ -252,24 +256,24 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
           <AttachCaptions :key="selected.id" :replay="selected" @open="select" />
         </template>
         <div class="processing-controls">
-          <label>整理方式<select v-model="summaryMode" :disabled="checkingCapabilities || busy || inProgress || editing" aria-label="整理方式">
-            <option v-if="!modalities.length" value="" disabled>请选择来源</option>
-            <option v-if="available.includes('subtitle')" value="local">本地原文摘录</option>
+          <label>整理方式<select v-model="summaryMode" :disabled="checkingCapabilities || busy || inProgress || editing || !aiConfigured" aria-label="整理方式">
+            <option v-if="!aiConfigured" value="" disabled>请先配置模型</option>
+            <option v-else-if="!modalities.length" value="" disabled>请选择来源</option>
             <option v-if="aiConfigured && available.includes('subtitle')" value="ai">AI 字幕整理</option>
-            <option v-if="available.includes('frame')" value="visual">AI 视频画面整理</option>
-            <option v-if="available.length === 2" value="joint">AI 画面与字幕联合整理</option>
-            <option v-if="!available.includes('subtitle')" disabled value="missing-captions">字幕整理（需先添加字幕）</option>
+            <option v-if="aiConfigured && available.includes('frame')" value="visual">AI 视频画面整理</option>
+            <option v-if="aiConfigured && available.length === 2" value="joint">AI 画面与字幕联合整理</option>
+            <option v-if="aiConfigured && !available.includes('subtitle')" disabled value="missing-captions">字幕整理（需先添加字幕）</option>
           </select></label>
-          <label>课件<select v-model="materialKey" :disabled="busy || inProgress || editing || provider !== 'ai'" aria-label="课件"><option value="">不附带课件</option><option v-for="file in courseFiles" :key="file.fileId" :value="`${file.recordId}:${file.fileId}`">{{ file.label }}{{ file.pageCount ? ` · ${file.pageCount} 页` : '' }}</option></select></label>
-          <button class="primary" :disabled="!modalities.length || busy || inProgress || editing || (isVideo && !aiConfigured)" @click="generate">{{ inProgress ? statusLabel(selected.job.status) + '…' : selected.job?.status === 'failed' ? '重试整理' : result ? '重新生成新版本' : '生成摘要' }}</button>
+          <label>课件<select v-model="materialKey" :disabled="busy || inProgress || editing || !aiConfigured" aria-label="课件"><option value="">不附带课件</option><option v-for="file in courseFiles" :key="file.fileId" :value="`${file.recordId}:${file.fileId}`">{{ file.label }}{{ file.pageCount ? ` · ${file.pageCount} 页` : '' }}</option></select></label>
+          <button class="primary" :disabled="!modalities.length || busy || inProgress || editing || !aiConfigured" @click="generate">{{ inProgress ? statusLabel(selected.job.status) + '…' : selected.job?.status === 'failed' ? '重试整理' : result ? '重新生成新版本' : '生成摘要' }}</button>
           <button class="ghost" :disabled="busy || editing" @click="refreshDetail()">刷新结果</button>
         </div>
         <p v-if="!modalities.length" class="meta">请至少勾选一种来源。</p>
+        <p v-else-if="!aiConfigured" class="meta">整理知识点必须先配置模型。未配置时不能开始这次整理。</p>
         <p v-else-if="isVideo" class="meta">生成时将发送勾选的来源。视觉模型会合并重复知识点，并保留支持结论的画面或字幕。</p>
-        <p v-else-if="provider === 'local'" class="meta">本地方法按章节选择实际字幕原句，不调用大模型，也不会读取课件。</p>
         <p v-else class="meta">字幕和所选课件的整个文件会发给已配置的模型。字幕时间按编号解析；课件只核对页码是否落在该文件已记录的页数内。</p>
         <p v-if="checkingCapabilities" class="note" role="status">正在读取可用整理方式…</p>
-        <p v-else class="note">{{ !capabilities ? '无法读取 AI 状态，可重新打开此页。' : aiConfigured ? 'AI 服务已配置。' : isVideo ? '请先配置支持图片输入的 AI 服务。' : 'AI 服务尚未配置，当前可使用本地原文摘录。' }} <button class="cite" @click="push('/settings/ai')">{{ aiConfigured ? '管理 AI 服务 →' : '配置 AI 服务 →' }}</button></p>
+        <p v-else class="note">{{ !capabilities ? '无法读取 AI 状态，可重新打开此页。' : aiConfigured ? 'AI 服务已配置。' : '整理知识点必须先配置模型。未配置时不能开始这次整理。' }} <button class="cite" @click="push('/settings/ai')">{{ aiConfigured ? '管理 AI 服务 →' : '配置 AI 服务 →' }}</button></p>
         <p v-if="selected.job" class="note" :class="selected.job.status === 'failed' ? 'block' : ''" role="status">{{ statusLabel(selected.job.status) }}{{ selected.job.error ? '：' + selected.job.error : '' }}<span v-if="inProgress"> · 结果会自动更新，已有摘要继续保留。</span></p>
         <p v-if="!result" class="empty">来源已保存。点击“生成摘要”开始整理。</p>
         <section aria-label="字幕原文">

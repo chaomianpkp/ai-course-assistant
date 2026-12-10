@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -14,7 +16,26 @@ const work = await mkdtemp(path.join(root, '.runtime', 'e2e-'))
 const port = Number(process.env.KEJI_E2E_PORT || 8766)
 const base = `http://127.0.0.1:${port}`
 const python = process.env.KEJI_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
-const server = spawn(python, ['server/app.py', '--port', String(port), '--db', path.join(work, 'test.sqlite3')], { cwd: root, windowsHide: true, stdio: 'pipe' })
+const model = createServer(async (req, res) => {
+  const chunks = []
+  for await (const part of req) chunks.push(part)
+  const body = JSON.parse(Buffer.concat(chunks).toString())
+  const content = body.messages?.[1]?.content
+  const text = Array.isArray(content) ? content[0]?.text : content
+  let cueId = 'c00001'
+  try {
+    const entries = JSON.parse(text)
+    if (Array.isArray(entries) && entries[0]?.id) cueId = entries[0].id
+  } catch { /* keep the default cue id */ }
+  const payload = JSON.stringify({ choices: [{ message: { content: JSON.stringify({ chapters: [{ title: '可追溯关系', summary: '正常路径包括上传、预览、确认保存。', cueIds: [cueId] }] }) } }] })
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) })
+  res.end(payload)
+})
+model.listen(0, '127.0.0.1')
+await once(model, 'listening')
+const server = spawn(python, ['server/app.py', '--port', String(port), '--db', path.join(work, 'test.sqlite3')], {
+  cwd: root, windowsHide: true, stdio: 'pipe', env: { ...process.env, KEJI_AI_API_KEY: 'test-only', KEJI_AI_MODEL: 'replay-fixture', KEJI_AI_BASE_URL: `http://127.0.0.1:${model.address().port}/v1` },
+})
 let serverLog = ''
 server.stdout.on('data', data => { serverLog += data })
 server.stderr.on('data', data => { serverLog += data })
@@ -144,4 +165,5 @@ try {
 } finally {
   await browser?.close()
   server.kill()
+  model.close()
 }

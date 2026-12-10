@@ -19,15 +19,21 @@ export async function testSpeechFlow(page, base, check) {
     const engine = await (await page.request.get(base + '/api/speech')).json()
     assert.equal(engine.ready, true, 'the real speech engine must be present when requested')
   } else {
-    await page.route('**/api/speech/transcribe?*', async route => {
+    let silent = false
+    await page.route('**/api/speech/media**', async route => {
       const req = route.request()
-      const wav = req.postDataBuffer()
-      assert.equal(req.headers()['content-type'], 'audio/wav')
-      assert.equal(wav.toString('ascii', 8, 12), 'WAVE')
-      assert.equal(wav.readUInt32LE(24), 16000)
-      const cues = wav.subarray(44).some(value => value !== 0)
-        ? [{ start: .25, end: Math.min(3.4, (wav.length - 44) / 32000), text: '选择视频和字幕' }] : []
-      await route.fulfill({ json: { cues } })
+      if (req.method() === 'DELETE') {
+        await route.fulfill({ status: 204, body: '' })
+        return
+      }
+      if (new URL(req.url()).pathname.endsWith('/transcribe')) {
+        const cues = silent ? [] : [{ start: .25, end: 3.4, text: '选择视频和字幕' }]
+        await route.fulfill({ json: { cues } })
+        return
+      }
+      const body = req.postDataBuffer() || Buffer.alloc(0)
+      silent = body.length <= 44 || body.subarray(44).every(value => value === 0)
+      await route.fulfill({ json: { id: 'a'.repeat(32), duration: silent ? 1 : 8 } })
     })
   }
   const form = page.locator('.replay-import')
@@ -81,7 +87,7 @@ export async function testSpeechFlow(page, base, check) {
     assert.equal((await read(original)).cues.length, 2)
     const combined = await read(selectedId())
     assert.ok(combined.cues.some(c => c.text.includes('已核对')))
-    assert.deepEqual(await mode.locator('option').allTextContents(), ['本地原文摘录', 'AI 字幕整理', 'AI 视频画面整理', 'AI 画面与字幕联合整理'])
+    assert.deepEqual(await mode.locator('option').allTextContents(), ['AI 字幕整理', 'AI 视频画面整理', 'AI 画面与字幕联合整理'])
     await mode.selectOption('ai')
     await expect(choice(source, '字幕')).toBeChecked()
     await expect(choice(source, '视频画面')).not.toBeChecked()

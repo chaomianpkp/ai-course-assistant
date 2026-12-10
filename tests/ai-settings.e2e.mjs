@@ -143,8 +143,9 @@ try {
     await page.getByText('需求与验收', { exact: true }).waitFor()
     await page.unroute(detailPath)
     const method = page.getByLabel('整理方式', { exact: true })
-    assert.equal(await method.inputValue(), 'local')
-    assert.deepEqual(await method.locator('option').allTextContents(), ['本地原文摘录'])
+    assert.equal(await method.inputValue(), '')
+    assert.deepEqual(await method.locator('option').allTextContents(), ['请先配置模型'])
+    assert.equal(await page.getByRole('button', { name: '生成摘要', exact: true }).isDisabled(), true)
   })
   await check('settings tutorial on narrow screen and no browser exceptions', async () => {
     await page.getByRole('button', { name: '配置 AI 服务 →' }).click()

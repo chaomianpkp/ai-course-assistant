@@ -1,6 +1,6 @@
 # 第三阶段接口与架构
 
-前端沿用 Vue 3；Python 标准库 HTTP 服务负责本机边界与 JSON 校验；SQLite 保存课程、不可变字幕、摘要版本、生成任务和学习任务。调用层在服务器进程内通过统一 `summarize(replay)` 接口使用本地摘录或后端模型服务。确认仍在网页端完成。
+前端沿用 Vue 3；Python 标准库 HTTP 服务负责本机边界与 JSON 校验；SQLite 保存课程、不可变字幕、摘要版本、生成任务和学习任务。调用层在服务器进程内通过统一 `summarize(replay)` 接口请求已配置的模型。未配置模型时不能开始整理。确认仍在网页端完成。
 
 ```mermaid
 sequenceDiagram
@@ -58,23 +58,24 @@ sequenceDiagram
 
 视频导入使用 `sourceKind: "video"`、实际时长 `durationSeconds` 以及 `frames: [{time,jpeg}]`。每条视频允许 1 至 24 张 JPEG。可带 `sampling: {mode,start,end,limit,interval?}`，时间单位为秒，范围左闭右开。`uniform` 为均匀取样，`interval` 为固定间隔。附带字幕时填写 `captionFilename` 与 `content`，只收入与所选时段重叠的原始字幕。
 
-模型返回 `chapters:[{title,summary,cueIds,pageIds?,pointKey?}]`，1 至 12 个知识点。`cueIds` 与 `pageIds` 合计 1 至 20 个，且都必须来自这次输入。`pointKey` 表示语义相同的具体结论。服务端合并等价点的互补描述与引用，并从本次所选字幕或画面解析原文、图片和时间。`pageIds` 只能是该课件已记录页数对应的 `p1`、`p2` 这类编号；服务端据此填写页码和文件名，不把模型写的句子当作课件原文。未附课件时不能返回 `pageIds`。联合回放的每条字幕引用另含 `sourceReplayId` 与 `sourceCueId`，实际图片由原记录保存。新版本记录 `modalities`，人工编辑沿用原版本选材。模型返回未知或未选来源时，本次任务失败。
+模型返回 `chapters:[{title,summary,cueIds,pageIds?,pointKey?}]`，目标 4 至 7 个知识点，服务端接受 1 至 8 个。同一框架下的角色、工件和活动应合并，不按名词各切一条。`cueIds` 与 `pageIds` 都必须来自这次输入。合计超过 20 个且全部真实存在时，服务端按时间保留两端并抽稀到 20 个，不因此让整次整理失败；出现未知编号、空引用或未选来源时，本次任务失败。`pointKey` 表示语义相同的具体结论。服务端合并等价点的互补描述与引用，并从本次所选字幕或画面解析原文、图片和时间。`pageIds` 只能是该课件已记录页数对应的 `p1`、`p2` 这类编号。PDF 或 PPTX 能抽出每页文字时，服务端按知识点正文和该页文字的重合重新选择页码，丢掉对不上的页；抽不出文字时才保留模型给出的编号。服务端据此填写页码和文件名，不把模型写的句子当作课件原文。未附课件时不能返回 `pageIds`。附带了有页数的课件时，至少要有一个知识点引用课件页，否则这次整理失败。联合回放的每条字幕引用另含 `sourceReplayId` 与 `sourceCueId`，实际图片由原记录保存。新版本记录 `modalities`，人工编辑沿用原版本选材。
 
-指定 `materialFile` 时，模型请求在字幕之外附上该文件的全部字节（OpenAI 兼容消息里的 `file.file_data`），不改用抽取出的页文本。单文件不超过 32MB，更大则这次整理失败，文件仍留在资料目录，也不改用本地摘录。本地原文摘录不接受课件。页数来自保存文件时记下的页数；PDF 只有页数、没有页文本，仍然可以按页编号引用。
+指定 `materialFile` 时，整份文件交给模型，不抽取页文本。阿里云兼容地址（`*.maas.aliyuncs.com`、DashScope）上的 `qwen-long`、`qwen-doc` 先 `POST /files`（`purpose=file-extract`），等解析完成后在消息里引用 `fileid://`，用完删除该文件。字幕较短时写在系统消息里；超过约 6000 字时另存为文本文件再引用文件编号，避免和课件挤在同一轮正文里。用户消息只保留简短指令。其他地址和模型仍把全部字节放进 `file.file_data`。单文件不超过 32MB，更大则这次整理失败，文件仍留在资料目录。整理知识点必须先配置模型，未配置时不能附带课件开始整理。页数来自保存文件时记下的页数；PDF 只有页数、没有页文本，仍然可以按页编号引用。这类文档模型用文件编号阅读课件，同一次请求不能再附带画面。
 
 新的页面导入只提交视频，由页面转成字幕后再按现有字幕对象保存。不再从新导入接收手写字幕或画面取样。已保存的画面回放和字幕记录仍可读取；画面整理仍使用 `frameIds`。
 
 ### 语音转字幕与补充来源
 
-- `GET /api/speech` 返回 `ready`、引擎名与每段上限秒数。`GET /api/capabilities` 中 `audioTranscription` 随本地语音组件的可用性变化。
-- `POST /api/speech/transcribe?language=zh` 接收 `Content-Type: audio/wav` 的单声道 16 kHz、16 位 PCM，单次最多 60 秒。可选语言为 `zh/en/ja/ko/auto`，省略时自动检测。返回 `{"cues":[{"start":0.0,"end":1.2,"text":"…"}]}`，时间相对本次片段，静音返回空数组。浏览器按选段加回原时间偏移。音频临时文件在请求结束后清理，结果经用户确认后才写入回放。引擎不可用或正在处理另一条语音请求时返回 503。
+- `GET /api/speech` 返回 `ready`、引擎名 `sensevoice` 和内部窗口秒数 `windowSeconds`。`GET /api/capabilities` 中 `audioTranscription` 随本地语音组件的可用性变化。
+- `POST /api/speech/transcribe?language=zh` 接收 `Content-Type: audio/wav` 的单声道 16 kHz、16 位 PCM，单次最多 60 秒。可选语言为 `zh/en/ja/ko/auto`，省略时自动检测。返回 `{"cues":[{"start":0.0,"end":1.2,"text":"…"}]}`，时间相对本次片段，静音返回空数组。音频临时文件在请求结束后清理，结果经用户确认后才写入回放。引擎不可用或正在处理另一段语音时返回 503。
+- 页面把视频交给 `POST /api/speech/media`（`application/octet-stream`，最大 2GB）。服务用随语音组件准备的 ffmpeg 抽出 16 kHz 单声道音轨，返回 `{id,duration}`。随后一次 `POST /api/speech/media/{id}/transcribe?language=zh&start=0&end=` 识别所选时段：服务按 30 秒窗口调用本机 SenseVoice，同一次进程加载模型，返回音轨上的绝对时间。`end` 省略时识别到音轨结束。`DELETE /api/speech/media/{id}` 删除临时文件。未准备 ffmpeg 或语音引擎时返回 503。Windows 源码运行 `python tools/prepare_speech.py`；其他系统可设置 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL`、`KEJI_SENSEVOICE_TOKENS` 和 `KEJI_FFMPEG`。
 - `POST /api/replays/{id}/captions` 接收 `{filename,content}`，为原始画面回放补充带时间的 SRT/VTT。按原选段筛选字幕，在同一事务中保存字幕记录并建立联合回放。首次返回 201，同内容重试返回已有联合回放和 200。
 
 ### AI 配置对象与生效规则
 
-保存/测试请求：`{revision, baseUrl, model, apiKey, timeout:90, jsonMode:true}`。`revision` 来自设置 GET；保存操作默认 `action:"save"`。同一规范化 Base URL 的空密钥保留旧值，更换地址时必须重新输入，免认证的本机地址可为空。URL 不能含凭证、查询参数或片段；远程必须 HTTPS，本机允许 HTTP。模型 ID 不得含空白；超时必须为 5–90 秒整数。
+保存/测试请求：`{revision, baseUrl, model, apiKey, timeout:90, jsonMode:true}`。`revision` 来自设置 GET；保存操作默认 `action:"save"`。同一规范化 Base URL 的空密钥保留旧值，更换地址时必须重新输入，免认证的本机地址可为空。URL 不能含凭证、查询参数或片段；远程必须 HTTPS，本机允许 HTTP。模型 ID 不得含空白；超时必须为 5–300 秒整数。
 
-本机配置以原子替换方式写入数据库同目录的 `ai-config.json`；写入失败保留旧配置。页面优先于 `KEJI_AI_*` 环境变量；停用写入不含密钥的停用标记，以免环境变量意外重新启用。`action:"environment"` 删除本机覆盖，读取当前后端进程中的环境变量。无效配置不会阻止本地摘要服务启动。
+本机配置以原子替换方式写入数据库同目录的 `ai-config.json`；写入失败保留旧配置。页面优先于 `KEJI_AI_*` 环境变量；停用写入不含密钥的停用标记，以免环境变量意外重新启用。`action:"environment"` 删除本机覆盖，读取当前后端进程中的环境变量。无效配置下不能开始知识点整理。
 
 运行时切换受锁保护，每个生成任务在提交时捕获摘要适配器；排队中任务继续使用原配置，新任务使用新配置。测试与模型查询共用最多两个并行名额，不自动重试；模型 HTTP/网络错误返回脱敏 502，结构错误返回 400，测试名额用尽返回 429。测试使用真实适配器与来源校验器，但输入仅为内置合成字幕。
 
@@ -84,7 +85,7 @@ sequenceDiagram
 
 `replay_versions` 使用 `(replay_id, version)` 主键。每次生成和编辑都追加版本；人工编辑使用 `baseVersion` 乐观锁。`learning_tasks` 对回放 ID 建唯一约束，并保存确认时的章节及引用快照。重新生成、失败重试、重复导入不会改动任务或完成状态。
 
-`replay_jobs` 持久化状态，数据库部分唯一索引防止同一回放出现两个活动任务。默认五个工作线程、总容量二十五；超限返回 429。启动恢复将未结束的旧任务标记为 `INTERRUPTED`，不自动调用付费模型，用户可手动重试。模型请求总超时 90 秒，输出最多 512 KiB，无自动网络重试或重定向；失败不会切换成本地结果。
+`replay_jobs` 持久化状态，数据库部分唯一索引防止同一回放出现两个活动任务。默认五个工作线程、总容量二十五；超限返回 429。启动恢复将未结束的旧任务标记为 `INTERRUPTED`，不自动调用付费模型，用户可手动重试。模型请求总超时由保存的设置决定，最长 300 秒，输出最多 512 KiB，无自动网络重试或重定向；失败不会切换成本地结果。
 
 所有 SQLite 连接显式关闭。旧版本数据库通过 `CREATE TABLE IF NOT EXISTS` 增加表，不删除或改写阶段二资料。备份使用 SQLite Backup API，恢复测试验证课程、摘要版本、任务与完成状态一致。
 
@@ -93,4 +94,4 @@ sequenceDiagram
 - [OpenAI Chat API 官方参考](https://developers.openai.com/api/reference/resources/chat)：兼容消息及 JSON 输出接口。
 - [MDN WebVTT 格式](https://developer.mozilla.org/en-US/docs/Web/API/WebVTT_API/Web_Video_Text_Tracks_Format)：时间行、标识、NOTE 与样式块。
 
-语音转写通过本机 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 运行 [多语言 Whisper base 模型](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base-q5_1.bin)。运行包包含对应许可证。
+语音转写通过本机 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 运行 [SenseVoice Small int8](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2)。运行包包含对应许可证。

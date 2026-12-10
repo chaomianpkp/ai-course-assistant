@@ -83,7 +83,7 @@ async function save() {
 <template>
   <details class="detail replay-import" :open="expanded">
     <summary @click="toggleImport">导入一讲视频</summary>
-    <p class="import-hint">只提交这节课的视频。页面会把声音转成字幕，预览后再保存。不能手写或粘贴字幕，也不会从视频抽取画面。还没配置模型时，保存后可以用本地整理。</p>
+    <p class="import-hint">只提交这节课的视频。页面会把声音转成字幕，预览后再保存。不能手写或粘贴字幕，也不会从视频抽取画面。</p>
     <form @submit.prevent="check">
       <fieldset :disabled="busy">
         <div class="form-grid">

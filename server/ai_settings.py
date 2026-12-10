@@ -46,9 +46,9 @@ class AISettings:
                 self.source = 'environment'
                 self.config = self._candidate(self._environment())
         except (OSError, ValueError):
-            # A corrupt config must not stop local summaries or silently select a different service.
+            # A corrupt config must not silently select a different service.
             self.config, self.source = None, 'invalid'
-            self.error = '原 AI 配置无效或无法读取，请重新填写保存；本地原文摘录仍可使用。'
+            self.error = '原 AI 配置无效或无法读取，请重新填写保存。未配置模型时不能整理知识点。'
         self.service.configure_ai(self._provider(self.config) if self.config else None)
 
     def status(self):
@@ -81,8 +81,8 @@ class AISettings:
         if any(c.isspace() or ord(c) < 32 for c in model):
             raise ValidationError('模型 ID 不能包含空格或换行，请从服务商控制台复制')
         timeout = body.get('timeout', 90)
-        if type(timeout) is not int or not 5 <= timeout <= 90:
-            raise ValidationError('请求超时必须为 5 至 90 秒的整数')
+        if type(timeout) is not int or not 5 <= timeout <= 300:
+            raise ValidationError('请求超时必须为 5 至 300 秒的整数')
         json_mode = body.get('jsonMode', True)
         if type(json_mode) is not bool:
             raise ValidationError('JSON 模式必须为布尔值')

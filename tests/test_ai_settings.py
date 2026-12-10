@@ -100,7 +100,7 @@ class AISettingsTests(SettingsFixture):
     def test_invalid_settings_do_not_change_saved_configuration(self):
         self.settings.update(self.body())
         original = self.path.read_bytes()
-        for values in [{'timeout': 0}, {'timeout': 91}, {'timeout': True}, {'jsonMode': 'yes'},
+        for values in [{'timeout': 0}, {'timeout': 301}, {'timeout': True}, {'jsonMode': 'yes'},
                        {'model': 'bad model'}, {'apiKey': 'bad\nkey'}, {'apiKey': ['key']}, {'baseUrl': []}]:
             with self.subTest(values=values), self.assertRaises(ValidationError): self.settings.update(self.body(**values))
             self.assertEqual(self.path.read_bytes(), original)

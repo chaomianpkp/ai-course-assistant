@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 import secrets
+import tempfile
 from urllib.parse import urlsplit, unquote, parse_qs, quote
 
 if __package__ in (None, ''):
@@ -19,7 +20,7 @@ from server.replays import ReplayRepository, ReplayService, ConflictError, Queue
 from server.subtitles import parse_replay
 from server.summarizers import GenerationError
 from server.ai_settings import AISettings
-from server.speech import LocalSpeech, MAX_WAV_BYTES, SpeechUnavailable
+from server.speech import LocalSpeech, MAX_MEDIA_BYTES, MAX_WAV_BYTES, SpeechUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BODY = 2 * 1024 * 1024
@@ -175,7 +176,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             self.end_headers()
             self.wfile.write(body)
 
-        def read_payload(self, content_type, maximum, extension=False):
+        def ensure_local(self, extension=False):
             allowed = {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1')
                        for port in (5173, self.server.server_port)}
             host = self.headers.get('Host', '')
@@ -188,6 +189,36 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     raise ValidationError('连接码无效，请从当前课迹页面重新复制')
             if not extension and origin and origin not in allowed:
                 raise ValidationError('不允许此来源写入')
+
+        def stream_upload(self, maximum):
+            self.ensure_local()
+            if self.headers.get_content_type() != 'application/octet-stream':
+                raise ValidationError('请使用 application/octet-stream')
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= maximum:
+                    raise ValueError()
+            except ValueError:
+                raise ValidationError('请求体不完整或超过允许大小') from None
+            runtime = ROOT / '.runtime'
+            runtime.mkdir(exist_ok=True)
+            descriptor, name = tempfile.mkstemp(prefix='speech-upload-', dir=runtime)
+            remaining = length
+            try:
+                with os.fdopen(descriptor, 'wb') as stored:
+                    while remaining:
+                        block = self.rfile.read(min(1024 * 1024, remaining))
+                        if not block:
+                            raise ValidationError('请求体不完整或超过允许大小')
+                        stored.write(block)
+                        remaining -= len(block)
+            except Exception:
+                Path(name).unlink(missing_ok=True)
+                raise
+            return Path(name)
+
+        def read_payload(self, content_type, maximum, extension=False):
+            self.ensure_local(extension)
             if self.headers.get_content_type() != content_type:
                 raise ValidationError('请使用 ' + content_type)
             try:
@@ -215,6 +246,26 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     raw = self.read_payload('audio/wav', MAX_WAV_BYTES)
                     language = parse_qs(urlsplit(self.path).query).get('language', ['auto'])[0]
                     return self.json_response(200, {'cues': speech.transcribe(raw, language)})
+                if endpoint == '/api/speech/media':
+                    self.connection.settimeout(900)
+                    uploaded = self.stream_upload(MAX_MEDIA_BYTES)
+                    try:
+                        return self.json_response(200, speech.prepare_media(uploaded))
+                    finally:
+                        uploaded.unlink(missing_ok=True)
+                media = re.fullmatch(r'/api/speech/media/([0-9a-f]{32})/transcribe', endpoint)
+                if media:
+                    self.ensure_local()
+                    self.connection.settimeout(6 * 60 * 60)
+                    query = parse_qs(urlsplit(self.path).query)
+                    language = query.get('language', ['auto'])[0]
+                    try:
+                        start = float(query.get('start', ['0'])[0])
+                        end_text = query.get('end', [''])[0]
+                        end = None if end_text == '' else float(end_text)
+                    except ValueError:
+                        raise ValidationError('请提供有效的音轨起点') from None
+                    return self.json_response(200, {'cues': speech.transcribe_media(media[1], start, end, language)})
                 if endpoint == '/api/materials/storage':
                     return self.json_response(200, materials.set_directory(self.read_body()))
                 stored = re.fullmatch(r'/api/records/([a-f0-9]{24})/files', endpoint)
@@ -255,7 +306,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     if not isinstance(body, dict):
                         raise ValidationError('请求必须是 JSON 对象')
                     if match[2] == 'jobs':
-                        return self.json_response(202, service.submit(match[1], body.get('provider', 'local'), body.get('modalities'), body.get('materialFile')))
+                        return self.json_response(202, service.submit(match[1], body.get('provider'), body.get('modalities'), body.get('materialFile')))
                     return self.json_response(200, replays.confirm_task(match[1], body))
                 if endpoint not in ('/api/imports', '/api/blackboard/imports'):
                     return self.json_response(404, {'error': '接口不存在'})
@@ -305,6 +356,21 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(409, {'error': str(error)})
             except Exception:
                 return self.json_response(500, {'error': '状态保存失败，请稍后重试'})
+
+        def do_DELETE(self):
+            try:
+                self.ensure_local()
+                match = re.fullmatch(r'/api/speech/media/([0-9a-f]{32})', urlsplit(self.path).path)
+                if not match:
+                    return self.json_response(404, {'error': '接口不存在'})
+                speech.discard_media(match[1])
+                self.send_response(204)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+            except ValidationError as error:
+                return self.json_response(400, {'error': str(error)})
+            except Exception:
+                return self.json_response(500, {'error': '音轨清理失败'})
 
         def log_message(self, format, *args):
             # Never log request bodies or imported course content.

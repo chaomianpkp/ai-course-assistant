@@ -11,7 +11,7 @@ import uuid
 from server.domain import ValidationError
 from server.replay_sources import combined_replay, cue_modality, selected_modalities
 from server.subtitles import parse_replay
-from server.summarizers import ExtractiveSummarizer, GenerationError, validate_summary
+from server.summarizers import GenerationError, validate_summary
 
 
 def now():
@@ -325,7 +325,7 @@ class ReplayService:
     def __init__(self, repository, ai=None, workers=5, queue_size=20):
         self.repository = repository
         self.materials = None
-        self.providers = {'local': ExtractiveSummarizer()}
+        self.providers = {}
         if ai:
             self.providers['ai'] = ai
         self.capacity = workers + queue_size
@@ -350,13 +350,9 @@ class ReplayService:
         material = material_choice(material)
         with self.lock:
             if not isinstance(provider, str) or provider not in self.providers:
-                raise ValidationError('所选摘要服务未配置，请使用本地原文摘录或打开 AI 服务设置')
+                raise ValidationError('整理知识点必须先配置模型，未配置时不能开始这次整理。')
             replay = self.repository.get(replay_id)
             modalities = selected_modalities(replay['cues'], modalities)
-            if provider == 'local' and 'frame' in modalities:
-                raise ValidationError('视频画面整理需要配置支持图片输入的 AI 模型')
-            if provider == 'local' and material:
-                raise ValidationError('本地原文摘录只依据字幕，不会读取课件。请先配置模型，或取消所选课件。')
             if material:
                 if not self.materials:
                     raise ValidationError('课件文件不可用')
