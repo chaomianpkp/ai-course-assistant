@@ -201,6 +201,28 @@ try {
     }
     assert.ok(served)
   })
+  await check('catching up from a stale snapshot refreshes the replay list too', async () => {
+    const detailPath = /\/api\/replays\/[0-9a-f]{24}$/
+    const before = await api('/api/replays/' + combinedId)
+    let served = false
+    await page.route(detailPath, async route => {
+      if (served) return route.continue()
+      served = true
+      // The job has finished, but this detail is still the one from before it committed.
+      await route.fulfill({ json: { ...before, job: { ...before.job, status: 'succeeded', resultVersion: before.versions[0].version + 1 } } })
+    })
+    const catalogs = []
+    const count = request => { if (request.url().endsWith('/api/catalog')) catalogs.push(request.url()) }
+    page.on('request', count)
+    try {
+      await btn(detail, '刷新结果').click()
+      await expect.poll(() => catalogs.length, { timeout: 10000 }).toBeGreaterThan(0)
+    } finally {
+      page.off('request', count)
+      await page.unroute(detailPath)
+    }
+    assert.ok(served)
+  })
   await check('merge separately saved video and subtitles and link every citation to the right recording', async () => {
     await openForm()
     await choice(form, '视频画面').uncheck()
