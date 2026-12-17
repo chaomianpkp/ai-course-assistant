@@ -66,7 +66,9 @@ class CourseRepository:
             if bundle.collection is not None:
                 db.execute('INSERT INTO course_sync VALUES (?,?) ON CONFLICT(course_id) DO UPDATE SET data=excluded.data', (bundle.course['id'], json.dumps(bundle.collection, ensure_ascii=False,sort_keys=True)))
             cursor = db.execute('INSERT INTO imports(created_at,summary) VALUES (?,?)', (now, json.dumps(counts)))
-            return dict(counts, importId=cursor.lastrowid)
+            materials = [{'id': record['id'], 'source': record['source']}
+                         for record in bundle.records if record['kind'] == 'material']
+            return dict(counts, importId=cursor.lastrowid, materials=materials)
 
     def catalog(self):
         with closing(self.connect()) as db:

@@ -44,7 +44,7 @@ async function run(action) {
       message.value = `已读取 ${models.value.length} 个模型 ID。请选择支持文本对话的模型，再测试摘要能力。`
     } else {
       apply(await request('/api/settings/ai', { method: 'POST', body: JSON.stringify(body) }))
-      message.value = action === 'disable' ? 'AI 已停用，本机保存的密钥已清除。本地原文摘录继续可用。' : action === 'environment' ? '已恢复后端环境配置。' : '设置已保存并立即生效。可前往回放整理选择 AI 摘要。'
+      message.value = action === 'disable' ? 'AI 已停用，本机保存的密钥已清除。整理知识点需要重新配置模型。' : action === 'environment' ? '已恢复后端环境配置。' : '设置已保存并立即生效。可前往回放整理选择 AI 摘要。'
     }
   } catch (e) { error.value = e.message }
   finally { busy.value = '' }
@@ -59,7 +59,7 @@ onMounted(reload)
     <p class="lead">连接模型，用字幕、视频画面或两者生成带引用的知识点。语音转字幕在本机运行。</p>
     <p><a class="cite" href="/guide/replay" @click.prevent="push('/guide/replay')">多模态使用教程与有声示例 →</a></p>
     <div class="ai-status note" role="status">
-      <strong>{{ settings?.enabled ? 'AI 已配置' : '本地原文摘录可用' }}</strong>
+      <strong>{{ settings?.enabled ? 'AI 已配置' : '尚未配置模型' }}</strong>
       <span>配置来源：{{ sourceLabel }}</span>
       <span v-if="settings?.enabled">{{ settings.model }} · 保存配置不代表已通过连接测试</span>
     </div>
@@ -87,7 +87,7 @@ onMounted(reload)
             <button class="ghost models-button" type="button" @click="run('models')">{{ busy === 'models' ? '正在读取…' : '读取模型列表（可选）' }}</button>
             <p class="meta">服务不支持列表接口时可直接输入。列表中出现某个模型，不代表它支持本应用的摘要格式。</p>
             <div class="ai-options">
-              <label>生成超时（秒）<input v-model.number="form.timeout" type="number" required min="5" max="90" step="1" /></label>
+              <label>生成超时（秒）<input v-model.number="form.timeout" type="number" required min="5" max="300" step="1" /></label>
               <label class="checkbox-label"><input v-model="form.jsonMode" type="checkbox" />请求 JSON 模式</label>
             </div>
             <p class="meta">默认开启 JSON 模式；服务明确不支持 response_format 时可关闭。关闭后仍会校验输出结构与引用。</p>
@@ -142,7 +142,7 @@ onMounted(reload)
         <details>
           <summary>本阶段支持哪些 AI 功能？</summary>
           <p>可以合并回放、选择整理来源。每段视频的取样上限可设为 1 至 24 张，默认 12 张。引用画面的知识点会显示原图和时间。</p>
-          <p>完整运行包内置本机语音识别。转写和本地原文摘录无需 API Key。作业辅导和备考保留为原型。</p>
+          <p>完整运行包内置本机语音识别，转写无需 API Key。整理知识点必须先配置模型。作业辅导和备考保留为原型。</p>
         </details>
       </aside>
     </div>

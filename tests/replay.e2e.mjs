@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -15,7 +17,26 @@ const work = await mkdtemp(path.join(root, '.runtime', 'e2e-'))
 const port = Number(process.env.KEJI_E2E_PORT || 8766)
 const base = `http://127.0.0.1:${port}`
 const python = process.env.KEJI_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
-const server = spawn(python, ['server/app.py', '--port', String(port), '--db', path.join(work, 'test.sqlite3')], { cwd: root, windowsHide: true, stdio: 'pipe' })
+const model = createServer(async (req, res) => {
+  const chunks = []
+  for await (const part of req) chunks.push(part)
+  const body = JSON.parse(Buffer.concat(chunks).toString())
+  const content = body.messages?.[1]?.content
+  const text = Array.isArray(content) ? content[0]?.text : content
+  let cueId = 'c00001'
+  try {
+    const entries = JSON.parse(text)
+    if (Array.isArray(entries) && entries[0]?.id) cueId = entries[0].id
+  } catch { /* keep the default cue id */ }
+  const payload = JSON.stringify({ choices: [{ message: { content: JSON.stringify({ chapters: [{ title: '可追溯关系', summary: '正常路径包括上传、预览、确认保存。', cueIds: [cueId] }] }) } }] })
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) })
+  res.end(payload)
+})
+model.listen(0, '127.0.0.1')
+await once(model, 'listening')
+const server = spawn(python, ['server/app.py', '--port', String(port), '--db', path.join(work, 'test.sqlite3')], {
+  cwd: root, windowsHide: true, stdio: 'pipe', env: { ...process.env, KEJI_AI_API_KEY: 'test-only', KEJI_AI_MODEL: 'replay-fixture', KEJI_AI_BASE_URL: `http://127.0.0.1:${model.address().port}/v1` },
+})
 let serverLog = ''
 server.stdout.on('data', data => { serverLog += data })
 server.stderr.on('data', data => { serverLog += data })
@@ -35,13 +56,17 @@ try {
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
   await loginStudent(page, base)
-  await page.goto(`${base}/replay`)
-  await check('empty state and explicit demo import', async () => {
-    await page.getByRole('button', { name: '填入合成示例' }).click()
-    await page.getByRole('button', { name: '校验并预览字幕' }).click()
-    await page.getByText('已识别 16 段字幕', { exact: false }).waitFor()
-    assert.equal((await (await page.request.get(`${base}/api/catalog`)).json()).replays.length, 0)
-    await page.getByRole('button', { name: '确认导入字幕', exact: true }).click()
+  const srt = await readFile(path.join(root, 'examples/replay-demo.srt'), 'utf8')
+  await check('new import accepts a video only, and a saved transcript can be summarized', async () => {
+    await page.goto(`${base}/replay`)
+    assert.equal(await page.getByLabel('字幕内容（也可粘贴）').count(), 0)
+    assert.equal(await page.getByRole('checkbox', { name: '视频画面' }).count(), 0)
+    await page.getByLabel('选择视频文件').waitFor()
+    const course = await page.request.post(`${base}/api/courses`, { data: { id: 'stage3-demo', name: '软件工程 · 合成演示课程' } })
+    assert.equal(course.status(), 201)
+    const imported = await page.request.post(`${base}/api/replays`, { data: { courseId: 'stage3-demo', title: '需求、设计与测试的可追溯关系（合成示例）', filename: 'replay-demo.srt', content: srt } })
+    assert.equal(imported.status(), 201)
+    await page.goto(`${base}/replay`)
     await page.getByRole('button', { name: '生成摘要', exact: true }).waitFor()
   })
   await check('asynchronous summary and real timestamp citation', async () => {
@@ -101,15 +126,13 @@ try {
     assert.equal(await page.getByLabel('摘要版本').inputValue(), '2')
   })
   await check('materials import, deduplication and course filtering', async () => {
-    await page.getByRole('button', { name: '资料收集', exact: false }).click()
-    await page.getByText('批量导入资料清单', { exact: true }).click()
     const source = { title: '合成演示资料', url: 'https://example.org/course/se', locator: '第三阶段' }
     const bundle = { course: { id: 'stage3-demo', name: '软件工程 · 合成演示课程' }, materials: [{ title: '迭代验收说明（合成示例）', category: '课程说明', content: '演示资料导入、字幕整理、确认学习任务。', source }], deadlines: [{ title: '第三阶段演示准备（示例）', due: '2026-11-19T09:00:00+08:00', source }], schedules: [{ title: '软件工程课程（示例）', weekday: 4, startTime: '09:00', endTime: '10:50', location: '示例教室', rawText: '周四 09:00-10:50 示例教室', source }] }
-    await page.getByRole('textbox', { name: '资料清单JSON' }).fill(JSON.stringify(bundle))
-    await page.getByRole('button', { name: '确认导入清单' }).click()
-    await page.getByText('导入完成：新增 3 条', { exact: false }).waitFor()
-    await page.getByRole('button', { name: '确认导入清单' }).click()
-    await page.getByText('未变化 3 条', { exact: false }).waitFor()
+    const post = () => page.request.post(`${base}/api/imports`, { data: bundle })
+    assert.equal((await (await post()).json()).inserted, 3)
+    assert.equal((await (await post()).json()).unchanged, 3)
+    await page.getByRole('button', { name: '资料收集', exact: false }).click()
+    await page.getByRole('button', { name: '刷新导入结果' }).click()
     await page.getByLabel('搜索资料').fill('迭代验收')
     await page.getByRole('heading', { name: '迭代验收说明（合成示例）' }).waitFor()
     await page.getByRole('button', { name: '查看历史版本' }).click()
@@ -144,4 +167,5 @@ try {
 } finally {
   await browser?.close()
   server.kill()
+  model.close()
 }

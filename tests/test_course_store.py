@@ -1,11 +1,15 @@
+import base64
 import copy
 from contextlib import closing
+import io
 import json
+import zipfile
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
 from server.app import handler_for
@@ -160,6 +164,96 @@ class ApiTests(unittest.TestCase):
     def test_no_path_traversal_or_unknown_api(self):
         self.assertEqual(self.request('/../server/app.py')[0], 404)
         self.assertEqual(self.request('/api/missing')[0], 404)
+
+    def test_material_file_is_saved_in_the_chosen_directory(self):
+        from server.app import ROOT
+        self.request('/api/imports', fixture(), 'POST')
+        material = next(item for item in self.request('/api/catalog')[1]['materials'] if item['title'] == '第二次作业')
+        storage = self.request('/api/materials/storage')[1]
+        self.assertEqual(Path(storage['directory']).name, 'materials')
+        self.assertFalse(storage['custom'])
+        self.assertEqual(self.request('/api/materials/storage', {'directory': 'materials'}, 'POST')[0], 400)
+        self.assertEqual(self.request('/api/materials/storage', {'directory': str(ROOT / 'server')}, 'POST')[0], 400)
+        chosen = Path(self.temp.name) / 'slides'
+        self.assertTrue(self.request('/api/materials/storage', {'directory': str(chosen)}, 'POST')[1]['custom'])
+        payload = {'filename': '第1讲.txt', 'contentBase64': base64.b64encode('断言与测试'.encode()).decode(),
+                   'sourceUrl': 'https://course.pku.edu.cn/slides/1.txt'}
+        status, saved = self.request(f"/api/records/{material['id']}/files", payload, 'POST')
+        self.assertEqual(status, 201)
+        self.assertEqual(saved['pageCount'], 1)
+        self.assertTrue(next((chosen / 'se' / material['id']).glob('*')).is_file())
+        status, again = self.request(f"/api/records/{material['id']}/files", payload, 'POST')
+        self.assertEqual((status, again['duplicate'], again['id']), (200, True, saved['id']))
+        pages = self.request(f"/api/records/{material['id']}/files/{saved['id']}/pages")[1]
+        self.assertEqual(pages['pages'][0]['text'], '断言与测试')
+        stored = next(item for item in self.request('/api/catalog')[1]['materials'] if item['id'] == material['id'])
+        self.assertIn(saved['id'], [item['id'] for item in stored['files']])
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files", {'filename': '../x.txt', 'contentBase64': base64.b64encode(b'a').decode()}, 'POST')[0], 400)
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files", {'filename': 'tool.exe', 'contentBase64': base64.b64encode(b'a').decode()}, 'POST')[0], 400)
+        deadline = self.request('/api/catalog')[1]['deadlines'][0]
+        self.assertEqual(self.request(f"/api/records/{deadline['id']}/files", payload, 'POST')[0], 404)
+        key = self.request('/api/connector')[1]['pairingCode']
+        slide = io.BytesIO()
+        with zipfile.ZipFile(slide, 'w') as package:
+            package.writestr('ppt/slides/slide1.xml', '''<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:txBody><a:p><a:r><a:t>不变式</a:t></a:r></a:p></p:txBody></p:sld>''')
+        ppt = {'filename': '第2讲.pptx', 'contentBase64': base64.b64encode(slide.getvalue()).decode()}
+        denied = {'Content-Type': 'application/json', 'Origin': 'chrome-extension://test', 'X-Keji-Key': 'nope'}
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files", ppt, 'POST', denied)[0], 400)
+        allowed = {'Content-Type': 'application/json', 'Origin': 'chrome-extension://test', 'X-Keji-Key': key}
+        status, ppt_saved = self.request(f"/api/records/{material['id']}/files", ppt, 'POST', allowed)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files/{ppt_saved['id']}/pages")[1]['pages'][0]['text'], '不变式')
+        pdf = b'%PDF-1.1\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        pdf_body = {'filename': 'notes.pdf', 'contentBase64': base64.b64encode(pdf).decode()}
+        status, pdf_saved = self.request(f"/api/records/{material['id']}/files", pdf_body, 'POST')
+        self.assertEqual((status, pdf_saved['pageCount']), (201, 1))
+        self.assertFalse(self.request('/api/materials/storage', {'directory': ''}, 'POST')[1]['custom'])
+        self.assertEqual(self.request(f"/api/records/{material['id']}/files/{saved['id']}")[0], 404)
+
+    def test_course_page_saves_bytes_without_a_filename_suffix(self):
+        self.request('/api/imports', fixture(), 'POST')
+        material = next(item for item in self.request('/api/catalog')[1]['materials'] if item['title'] == '第二次作业')
+        key = self.request('/api/connector')[1]['pairingCode']
+        path = f"/api/records/{material['id']}/files"
+        pdf = b'%PDF-1.1\n% course-page\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        headers = {
+            'Content-Type': 'application/octet-stream', 'Origin': 'https://course.pku.edu.cn',
+            'X-Keji-Key': key, 'X-Keji-Filename': quote('第1次课-软件工程课程简介'),
+            'X-Keji-Type': 'application/octet-stream', 'X-Keji-Source': 'https://course.pku.edu.cn/bbcswebdav/xid-1',
+        }
+        denied = dict(headers, **{'X-Keji-Key': 'nope'})
+        self.assertEqual(self.raw(path, pdf, denied)[0], 400)
+        status, saved = self.raw(path, pdf, headers)
+        self.assertEqual(status, 201)
+        self.assertEqual(saved['filename'], '第1次课-软件工程课程简介.pdf')
+        self.assertEqual(saved['pageCount'], 1)
+        self.assertEqual(self.raw(path, pdf, headers)[0], 200)
+        slide = io.BytesIO()
+        with zipfile.ZipFile(slide, 'w') as package:
+            package.writestr('ppt/slides/slide1.xml', '<a:t xmlns:a="urn:t">页码</a:t>')
+        status, deck = self.raw(path, slide.getvalue(), dict(headers, **{'X-Keji-Filename': quote('第2次课')}))
+        self.assertEqual((status, deck['filename']), (201, '第2次课.pptx'))
+        self.assertEqual(self.raw(path, b'not-a-course-file', headers)[0], 400)
+        video = b'\x00\x00\x00\x18ftypisom' + b'\x00' * 8
+        status, skipped = self.raw(path, video, dict(headers, **{'X-Keji-Filename': quote('课堂录像'), 'X-Keji-Type': 'video/mp4'}))
+        self.assertEqual(status, 400)
+        self.assertIn('跳过视频', skipped['error'])
+        self.assertEqual(self.raw(path, pdf, dict(headers, **{'X-Keji-Filename': quote('录像.mp4')}))[0], 400)
+        options = Request(self.base + path, method='OPTIONS', headers={'Origin': 'https://course.pku.edu.cn', 'Access-Control-Request-Method': 'POST'})
+        with urlopen(options) as result:
+            self.assertEqual(result.status, 204)
+            self.assertEqual(result.headers['Access-Control-Allow-Origin'], 'https://course.pku.edu.cn')
+            self.assertEqual(result.headers['Access-Control-Allow-Private-Network'], 'true')
+
+    def raw(self, path, data, headers):
+        request = Request(self.base + path, data=data, method='POST', headers=headers)
+        try:
+            with urlopen(request) as result:
+                return result.status, json.load(result)
+        except HTTPError as error:
+            with error:
+                return error.code, json.load(error)
 
 class BlackboardTests(unittest.TestCase):
     def test_snapshot_counts_and_source_course_must_match(self):

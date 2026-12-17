@@ -2,43 +2,61 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { makeSrt, readCaptionFile, transcribeMedia } from '../src/utils/speech.js'
 
-test('long speech is sent as bounded PCM chunks and subtitles keep their original timeline', async t => {
-  const rate = 16000
-  const total = rate * 125
-  const samples = new Float32Array(total).fill(.5)
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'OfflineAudioContext')
-  globalThis.OfflineAudioContext = class {
-    constructor(channels, length, sampleRate) { assert.equal(sampleRate, rate) }
-    async decodeAudioData() {
-      return { numberOfChannels: 1, getChannelData: () => samples, length: total, duration: 125 }
+test('a video is recognized once and subtitles keep the lecture timeline', async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push(url)
+    if (url === '/api/speech/media') {
+      assert.equal(init.headers['Content-Type'], 'application/octet-stream')
+      return Response.json({ id: 'a'.repeat(32), duration: 125 })
     }
+    if (String(url).includes('/transcribe')) {
+      assert.equal(url, '/api/speech/media/' + 'a'.repeat(32) + '/transcribe?language=zh&start=3.125&end=124')
+      return Response.json({ cues: [
+        { start: 3.125, end: 4.225, text: '口述' },
+        { start: 63.125, end: 64.225, text: '口述' },
+        { start: 123.125, end: 124, text: '口述' },
+      ] })
+    }
+    if (init.method === 'DELETE') return new Response(null, { status: 204 })
+    throw new Error(url)
   }
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'OfflineAudioContext', previous)
-    else delete globalThis.OfflineAudioContext
-  })
-  const chunks = []
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(url, '/api/speech/transcribe?language=zh')
-    assert.equal(init.headers['Content-Type'], 'audio/wav')
-    const wav = new DataView(init.body)
-    assert.equal(wav.getUint32(24, true), rate)
-    assert.equal(wav.getUint16(22, true), 1)
-    assert.equal(wav.getInt16(44, true), 16384)
-    chunks.push((wav.byteLength - 44) / 2 / rate)
-    return Response.json({ cues: [{ start: 0, end: 1.1, text: '口述' }] })
-  })
   const video = new File(['audio'], '试验.mp4')
   const opts = { start: 3.125, end: 124, progress() {}, language: 'zh', signal: new AbortController().signal }
   const result = await transcribeMedia(video, opts)
-  assert.deepEqual(chunks, [60, 60, .875])
   assert.equal(result.filename, '试验.srt')
   assert.equal(result.count, 3)
   assert.match(result.content, /00:00:03,125 --> 00:00:04,225/)
   assert.match(result.content, /00:01:03,125 --> 00:01:04,225/)
   assert.match(result.content, /00:02:03,125 --> 00:02:04,000/)
   await assert.rejects(transcribeMedia(video, { ...opts, start: 126 }), /选段/)
-  assert.equal(chunks.length, 3)
+  assert.equal(calls.filter(url => String(url).includes('/transcribe')).length, 1)
+})
+
+test('a long lecture is still one recognition, not a chain of one-minute requests', async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push(url)
+    if (url === '/api/speech/media') {
+      assert.equal(init.body.size, 33 * 1024 * 1024)
+      return Response.json({ id: 'a'.repeat(32), duration: 125 })
+    }
+    if (String(url).includes('/transcribe')) {
+      return Response.json({ cues: [{ start: 3, end: 4.1, text: '课堂' }, { start: 63, end: 64.1, text: '课堂' }] })
+    }
+    if (init.method === 'DELETE') return new Response(null, { status: 204 })
+    throw new Error(url)
+  }
+  const video = new File([new Uint8Array(33 * 1024 * 1024)], '软件工程.mp4')
+  const result = await transcribeMedia(video, { start: 3, end: 70, progress() {}, language: 'zh', signal: new AbortController().signal })
+  assert.deepEqual(calls.slice(0, 2), [
+    '/api/speech/media',
+    '/api/speech/media/' + 'a'.repeat(32) + '/transcribe?language=zh&start=3&end=70',
+  ])
+  assert.equal(calls.at(-1), '/api/speech/media/' + 'a'.repeat(32))
+  assert.equal(result.count, 2)
+  assert.match(result.content, /00:00:03,000 --> 00:00:04,100/)
+  assert.match(result.content, /00:01:03,000 --> 00:01:04,100/)
 })
 
 test('subtitle text round trips with SRT timestamps and invalid files are rejected', async () => {

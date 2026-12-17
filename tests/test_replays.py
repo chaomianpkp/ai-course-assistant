@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 from contextlib import closing
@@ -88,8 +89,15 @@ class SubtitleTests(unittest.TestCase):
         chapter = {'title': '要点', 'summary': '内容', 'cueIds': ['c00001'], 'start': 9999, 'citations': [{'text': '伪造'}]}
         result = validate_summary({'chapters': [chapter]}, cues)
         self.assertEqual(result['chapters'][0]['citations'], [cues[0]])
-        for ids in [[], ['unknown'], [True], ['c00001'] * 21]:
+        for ids in [[], ['unknown'], [True]]:
             with self.assertRaises(ValidationError): validate_summary({'chapters': [dict(chapter, cueIds=ids)]}, cues)
+        repeated = validate_summary({'chapters': [dict(chapter, cueIds=['c00001'] * 21)]}, cues)
+        self.assertEqual(repeated['chapters'][0]['cueIds'], ['c00001'])
+        many = [{'id': f'c{i:05d}', 'start': i, 'end': i + 0.5, 'text': 't'} for i in range(1, 31)]
+        spread = validate_summary({'chapters': [{'title': '要点', 'summary': '内容', 'cueIds': [c['id'] for c in many]}]}, many)
+        self.assertEqual(len(spread['chapters'][0]['cueIds']), 20)
+        self.assertEqual(spread['chapters'][0]['cueIds'][0], 'c00001')
+        self.assertEqual(spread['chapters'][0]['cueIds'][-1], 'c00030')
 
 
 class RepositoryFixture(unittest.TestCase):
@@ -271,12 +279,15 @@ class ServiceTests(RepositoryFixture):
         self.assertEqual(counts['max'], 5)
 
     def test_async_success_does_not_create_task_implicitly(self):
-        service = ReplayService(self.repo)
+        class Succeeding:
+            label = 'Stub provider'
+            def summarize(self, replay): return ExtractiveSummarizer().summarize(replay)
+        service = ReplayService(self.repo, ai=Succeeding())
         self.addCleanup(service.close)
-        job = service.submit(self.rid, 'local')
+        job = service.submit(self.rid, 'ai')
         self.assertEqual(wait_job(self.repo, job['id'])['status'], 'succeeded')
         self.assertEqual(self.repo.tasks(), [])
-        self.assertEqual(self.repo.get(self.rid)['result']['provider'], 'local')
+        self.assertEqual(self.repo.get(self.rid)['result']['provider'], 'ai')
 
     def test_failure_retry_and_old_result_preservation(self):
         self.summarized()
@@ -288,7 +299,11 @@ class ServiceTests(RepositoryFixture):
         failed = wait_job(self.repo, service.submit(self.rid, 'ai')['id'])
         self.assertEqual(failed['errorCode'], 'AI_TIMEOUT')
         self.assertEqual(self.repo.get(self.rid)['result']['version'], 1)
-        succeeded = wait_job(self.repo, service.submit(self.rid, 'local')['id'])
+        class Succeeding:
+            label = 'Retry provider'
+            def summarize(self, replay): return ExtractiveSummarizer().summarize(replay)
+        service.configure_ai(Succeeding())
+        succeeded = wait_job(self.repo, service.submit(self.rid, 'ai')['id'])
         self.assertEqual(succeeded['status'], 'succeeded')
         self.assertEqual(self.repo.get(self.rid)['result']['version'], 2)
 
@@ -337,11 +352,61 @@ class ServiceTests(RepositoryFixture):
         for job in jobs: self.assertEqual(wait_job(self.repo, job['id'])['status'], 'succeeded')
         self.assertLessEqual(counts['max'], 2)
 
+    def test_saved_courseware_file_is_attached_and_unknown_page_keeps_the_previous_summary(self):
+        from server.domain import CourseImport
+        from server.material_files import MaterialStore
+        content = '1\n00:00:01,000 --> 00:00:04,000\n回归测试要覆盖修改点\n'
+        replay_id = self.repo.import_replay(payload(content=content))['id']
+        self.repo.save_result(replay_id, ExtractiveSummarizer().summarize(self.repo.get(replay_id)), 'local')
+        source = {'title': '课件', 'url': 'https://course.example/slides', 'locator': '第1讲'}
+        bundle = CourseImport.parse({'course': {'id': 'se', 'name': '软件工程'}, 'materials': [
+            {'title': '第1讲课件', 'category': '课件', 'content': '目录', 'source': source}]})
+        record_id = self.courses.save_import(bundle)['materials'][0]['id']
+        store = MaterialStore(self.courses.path, ROOT)
+        pdf = b'%PDF-1.1\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        saved = store.save(record_id, {'filename': 'notes.pdf', 'contentBase64': base64.b64encode(pdf).decode()})
+        material = {'recordId': record_id, 'fileId': saved['id']}
+        seen = {}
+
+        class Recording:
+            label = 'Courseware test'
+            def summarize(self, replay):
+                seen['bytes'] = replay['_material']['data']
+                cue = replay['cues'][0]['id']
+                page = 'p9' if seen.get('fail') else 'p1'
+                return {'chapters': [{'title': '回归测试', 'summary': '回归测试要覆盖修改点。',
+                                      'cueIds': [cue], 'pageIds': [page]}]}
+
+        service = ReplayService(self.repo, ai=Recording())
+        service.materials = store
+        self.addCleanup(service.close)
+        with self.assertRaises(ValidationError):
+            service.submit(replay_id, 'local', material=material)
+        done = wait_job(self.repo, service.submit(replay_id, 'ai', material=material)['id'])
+        self.assertEqual(done['status'], 'succeeded')
+        self.assertEqual(seen['bytes'], pdf)
+        chapter = self.repo.get(replay_id)['result']['chapters'][0]
+        self.assertEqual(chapter['pages'][0]['page'], 1)
+        self.assertNotIn('text', chapter['pages'][0])
+        self.assertIn('回归测试', chapter['summary'])
+        self.assertNotIn('字幕指出', chapter['summary'])
+        task = self.repo.confirm_task(replay_id, {'confirmed': True, 'version': chapter and self.repo.get(replay_id)['result']['version'],
+                                                   'chapterIds': [chapter['id']]})
+        snapshot = self.repo.tasks()[0]['chapters'][0]
+        self.assertEqual(snapshot['pages'][0]['filename'], 'notes.pdf')
+        self.assertEqual((snapshot['start'], snapshot['end']), (1, 4))
+        self.assertFalse(task['duplicate'])
+        seen['fail'] = True
+        failed = wait_job(self.repo, service.submit(replay_id, 'ai', material=material)['id'])
+        self.assertEqual(failed['errorCode'], 'INVALID_RESULT')
+        self.assertEqual(self.repo.get(replay_id)['result']['version'], 2)
+        self.assertEqual(self.repo.get(replay_id)['result']['provider'], 'ai')
+
     def test_unconfigured_provider_cannot_run(self):
         service = ReplayService(self.repo)
         self.addCleanup(service.close)
         self.assertFalse(service.capabilities()['aiConfigured'])
-        for provider in ['ai', [], None]:
+        for provider in ['ai', 'local', [], None]:
             with self.assertRaises(ValidationError): service.submit(self.rid, provider)
 
 
@@ -373,7 +438,12 @@ class ReplayApiTests(RepositoryFixture):
     def test_complete_http_workflow_and_persistence(self):
         self.assertEqual(self.request('/api/replays/preview', payload(), 'POST')[1]['cueCount'], 16)
         self.assertEqual(self.request('/api/replays', payload(), 'POST')[1]['duplicate'], True)
-        status, job = self.request(f'/api/replays/{self.rid}/jobs', {'provider': 'local'}, 'POST')
+        class Succeeding:
+            label = 'API stub'
+            def summarize(self, replay): return ExtractiveSummarizer().summarize(replay)
+        self.service.configure_ai(Succeeding())
+        self.addCleanup(lambda: self.service.configure_ai(None))
+        status, job = self.request(f'/api/replays/{self.rid}/jobs', {'provider': 'ai'}, 'POST')
         self.assertEqual(status, 202)
         self.assertEqual(wait_job(self.repo, job['id'])['status'], 'succeeded')
         self.assertEqual(self.request(f'/api/jobs/{job["id"]}')[1]['status'], 'succeeded')
@@ -456,3 +526,108 @@ class ModelAdapterTests(unittest.TestCase):
         replay['cues'] = [{'id': 'c00001', 'text': 'a' * 60001}]
         with self.assertRaises(GenerationError) as error: OpenAICompatibleSummarizer('http://localhost/v1', 'k', 'm').summarize(replay)
         self.assertEqual(error.exception.code, 'AI_INPUT_LIMIT')
+
+    def test_prompt_sends_the_whole_courseware_file_and_page_ids_must_exist(self):
+        pdf = b'%PDF-1.1\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF'
+        content = '1\n00:00:01,000 --> 00:00:02,000\n回归测试要覆盖修改点\n'
+        replay = parse_replay(payload(content=content))
+        replay['_material'] = {'filename': 'notes.pdf', 'mediaType': 'application/pdf', 'data': pdf, 'pageCount': 1}
+        replay['_pages'] = [{'id': 'p1', 'page': 1, 'fileId': 'a' * 24, 'recordId': 'b' * 24, 'filename': 'notes.pdf'}]
+        value = {'chapters': [{'title': '回归测试', 'summary': '回归测试要覆盖修改点。', 'cueIds': ['c00001'], 'pageIds': ['p1']}]}
+        url, captured = self.mock_server(content={'choices': [{'message': {'content': json.dumps(value)}}]})
+        result = OpenAICompatibleSummarizer(url, 'k', 'm').summarize(replay)
+        prompt = captured[0]['body']['messages'][0]['content']
+        for phrase in ('第一步', '第二步', '第三步', '字幕指出', '讲者提到', '课件写道'):
+            self.assertIn(phrase, prompt)
+        parts = captured[0]['body']['messages'][1]['content']
+        attached = next(part for part in parts if part['type'] == 'file')
+        self.assertEqual(attached['file']['filename'], 'notes.pdf')
+        self.assertIn(base64.b64encode(pdf).decode(), attached['file']['file_data'])
+        self.assertNotIn('回归测试要覆盖修改点', attached['file']['file_data'])
+        saved = validate_summary(result, replay['cues'], pages=replay['_pages'])
+        chapter = saved['chapters'][0]
+        self.assertEqual(chapter['pages'], replay['_pages'])
+        self.assertNotIn('字幕指出', chapter['title'] + chapter['summary'])
+        self.assertIn('回归测试', chapter['summary'])
+        with self.assertRaises(ValidationError):
+            validate_summary({'chapters': [dict(value['chapters'][0], pageIds=['p9'])]}, replay['cues'], pages=replay['_pages'])
+        with self.assertRaises(ValidationError) as missing_pages:
+            validate_summary({'chapters': [dict(value['chapters'][0], pageIds=[])]}, replay['cues'], pages=replay['_pages'])
+        self.assertIn('课件页', str(missing_pages.exception))
+
+    def test_aliyun_courseware_is_uploaded_and_cited_by_file_id(self):
+        from server.summarizers import uses_document_reference
+        self.assertTrue(uses_document_reference('https://demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'qwen-long'))
+        self.assertTrue(uses_document_reference('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-doc-turbo'))
+        self.assertFalse(uses_document_reference('https://demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'qwen-max'))
+        self.assertFalse(uses_document_reference('http://127.0.0.1:9/v1', 'qwen-long'))
+        pdf = b'%PDF-1.1 courseware'
+        content = '1\n00:00:01,000 --> 00:00:02,000\n回归测试要覆盖修改点\n'
+        replay = parse_replay(payload(content=content))
+        replay['_material'] = {'filename': '敏捷.pdf', 'mediaType': 'application/pdf', 'data': pdf, 'pageCount': 1}
+        replay['_pages'] = [{'id': 'p1', 'page': 1, 'fileId': 'a' * 24, 'recordId': 'b' * 24, 'filename': '敏捷.pdf'}]
+        value = {'chapters': [{'title': '回归测试', 'summary': '回归测试要覆盖修改点。', 'cueIds': ['c00001'], 'pageIds': ['p1']}]}
+        captured = []
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, payload_body):
+                raw = json.dumps(payload_body).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers['Content-Length']))
+                if self.path.endswith('/files'):
+                    captured.append({'path': self.path, 'raw': raw, 'type': self.headers['Content-Type']})
+                    self._send({'id': 'file-fe-test', 'status': 'processing'})
+                else:
+                    captured.append({'path': self.path, 'body': json.loads(raw)})
+                    self._send({'choices': [{'message': {'content': json.dumps(value)}}]})
+            def do_GET(self):
+                captured.append({'path': self.path})
+                self._send({'id': 'file-fe-test', 'status': 'processed'})
+            def do_DELETE(self):
+                captured.append({'path': self.path, 'deleted': True})
+                self._send({'id': 'file-fe-test', 'deleted': True})
+            def log_message(self, *args):
+                pass
+        http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        url = f'http://127.0.0.1:{http.server_port}/v1'
+        with patch('server.summarizers.uses_document_reference', return_value=True), patch('server.summarizers.time.sleep'):
+            result = OpenAICompatibleSummarizer(url, 'k', 'qwen-long').summarize(replay)
+        self.assertEqual(result, value)
+        upload = next(item for item in captured if item['path'].endswith('/files') and 'raw' in item)
+        self.assertIn(b'file-extract', upload['raw'])
+        self.assertIn(pdf, upload['raw'])
+        self.assertIn(b"filename*=UTF-8''", upload['raw'])
+        self.assertTrue(upload['type'].startswith('multipart/form-data'))
+        self.assertIn({'path': '/v1/files/file-fe-test'}, captured)
+        chat = next(item['body'] for item in captured if item['path'] == '/v1/chat/completions')
+        messages = chat['messages']
+        self.assertEqual(messages[1]['content'], 'fileid://file-fe-test')
+        self.assertIn('回归测试要覆盖修改点', messages[0]['content'])
+        self.assertIsInstance(messages[2]['content'], str)
+        self.assertNotIn(base64.b64encode(pdf).decode(), json.dumps(chat))
+        self.assertTrue(any(item.get('deleted') for item in captured))
+        replay['cues'][0]['text'] = '回归测试' + ('甲' * 7000)
+        before = len(captured)
+        with patch('server.summarizers.uses_document_reference', return_value=True), patch('server.summarizers.time.sleep'):
+            OpenAICompatibleSummarizer(url, 'k', 'qwen-long').summarize(replay)
+        fresh = captured[before:]
+        uploads = [item for item in fresh if item['path'].endswith('/files') and 'raw' in item]
+        self.assertEqual(len(uploads), 2)
+        self.assertIn('甲'.encode() * 100, uploads[1]['raw'])
+        long_chat = next(item['body'] for item in fresh if item['path'] == '/v1/chat/completions')
+        self.assertEqual([item['content'] for item in long_chat['messages'] if str(item['content']).startswith('fileid://')],
+                         ['fileid://file-fe-test', 'fileid://file-fe-test'])
+        self.assertNotIn('甲' * 100, json.dumps(long_chat))
+        replay['cues'][0]['text'] = '回归测试要覆盖修改点'
+        replay['_frames'] = {'f00001': b'\xff\xd8\xff'}
+        with patch('server.summarizers.uses_document_reference', return_value=True):
+            with self.assertRaises(GenerationError) as error:
+                OpenAICompatibleSummarizer('http://127.0.0.1:9/v1', 'k', 'qwen-long').summarize(replay)
+        self.assertIn('画面', str(error.exception))
