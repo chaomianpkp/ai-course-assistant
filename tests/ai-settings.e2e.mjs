@@ -95,6 +95,8 @@ try {
       courseId: 'ai-demo', title: '需求、设计与测试的可追溯关系（合成示例）', filename: 'replay-demo.srt', content: srt,
     } })
     assert.equal(imported.status(), 201)
+    // The settings page already holds the catalog from before this import. Its replay link only changes the address.
+    await page.reload()
     await page.getByRole('button', { name: '前往回放整理 →' }).click()
     await page.getByRole('button', { name: '生成摘要', exact: true }).waitFor()
     await page.getByLabel('整理方式').selectOption('ai')
