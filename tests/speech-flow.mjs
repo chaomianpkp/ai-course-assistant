@@ -112,6 +112,8 @@ export async function testSpeechFlow(page, base, check) {
     await file.setInputFiles(media)
     await btn(form, '从视频声音生成字幕').click()
     await expect(form.locator('.caption-preview')).toContainText('字幕', { timeout: 90000 })
+    // Catalog arrives after the form defaults to 新建课程; required course fields then block preview.
+    await form.getByLabel('所属课程').selectOption('speech-demo')
     await form.getByLabel('回放标题').fill('单独从声音生成的字幕')
     await btn(form, '校验并预览字幕').click()
     await btn(form, '确认导入字幕').click()
