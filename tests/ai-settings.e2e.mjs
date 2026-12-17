@@ -88,11 +88,15 @@ try {
     await page.screenshot({ path: path.join(root, 'test-results/ai-settings-desktop.png'), fullPage: true })
   })
   await check('configured model generates replay summary with source and no implicit confirmation', async () => {
+    const srt = await readFile(path.join(root, 'examples/replay-demo.srt'), 'utf8')
+    const course = await page.request.post(`${base}/api/courses`, { data: { id: 'ai-demo', name: '设置页演示课程' } })
+    assert.equal(course.status(), 201)
+    const imported = await page.request.post(`${base}/api/replays`, { data: {
+      courseId: 'ai-demo', title: '需求、设计与测试的可追溯关系（合成示例）', filename: 'replay-demo.srt', content: srt,
+    } })
+    assert.equal(imported.status(), 201)
     await page.getByRole('button', { name: '前往回放整理 →' }).click()
-    await page.getByRole('button', { name: '填入合成示例' }).click()
-    await page.getByRole('button', { name: '校验并预览字幕' }).click()
-    await page.getByText('已识别 16 段字幕', { exact: false }).waitFor()
-    await page.getByRole('button', { name: '确认导入字幕', exact: true }).click()
+    await page.getByRole('button', { name: '生成摘要', exact: true }).waitFor()
     await page.getByLabel('整理方式').selectOption('ai')
     await page.getByRole('button', { name: '生成摘要', exact: true }).click()
     await page.getByRole('heading', { name: '章节与知识点' }).waitFor()

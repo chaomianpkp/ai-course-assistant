@@ -87,10 +87,11 @@ class SpeechTests(unittest.TestCase):
         self.assertFalse((self.root / '.runtime' / 'speech-media' / prepared['id']).exists())
 
     def test_bundled_ffmpeg_is_used_before_path(self):
-        bundled = self.root / 'speech' / 'ffmpeg.exe'
+        name = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
+        bundled = self.root / 'speech' / name
         bundled.parent.mkdir()
         bundled.write_bytes(b'MZ')
-        elsewhere = self.root / 'elsewhere' / 'ffmpeg.exe'
+        elsewhere = self.root / 'elsewhere' / name
         with patch.dict(os.environ, {'KEJI_FFMPEG': ''}), patch('server.speech.shutil.which', return_value=str(elsewhere)):
             self.assertEqual(self.speech.ffmpeg(), bundled.resolve())
 
