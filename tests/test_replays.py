@@ -16,6 +16,7 @@ from server.app import handler_for
 from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ConflictError, QueueFullError, ReplayRepository, ReplayService
+from support import login
 from server.subtitles import parse_replay, parse_subtitles
 from server.summarizers import ExtractiveSummarizer, GenerationError, OpenAICompatibleSummarizer, validate_summary
 
@@ -184,6 +185,72 @@ class ReplayStoreTests(RepositoryFixture):
         self.assertEqual(self.repo.job(job['id'])['errorCode'], 'INTERRUPTED')
         self.assertEqual(self.repo.get(self.rid)['result']['version'], 1)
 
+    def test_detail_is_one_snapshot_while_a_job_commits(self):
+        self.summarized()
+        job, _ = self.repo.create_job(self.rid, 'local', 25)
+        pending = ExtractiveSummarizer().summarize(self.repo.get(self.rid))
+        reached, resume, paused = threading.Event(), threading.Event(), []
+        self.addCleanup(resume.set)
+        original = self.repo._last_job
+
+        def pausing(db, replay_id):
+            # Hold the first detail read between its version list and its job lookup.
+            if not paused:
+                paused.append(True)
+                reached.set()
+                resume.wait(5)
+            return original(db, replay_id)
+
+        self.repo._last_job = pausing
+        detail = {}
+        reader = threading.Thread(target=lambda: detail.update(self.repo.get(self.rid)), daemon=True)
+        reader.start()
+        self.assertTrue(reached.wait(5))
+        writer = threading.Thread(target=lambda: self.repo.save_result(self.rid, pending, 'local', job_id=job['id']), daemon=True)
+        writer.start()
+        writer.join(1)
+        resume.set()
+        reader.join(5)
+        writer.join(15)
+        self.repo._last_job = original
+        # The read either sees the whole commit or none of it, never a finished job with the old version list.
+        self.assertEqual([v['version'] for v in detail['versions']], [1])
+        self.assertEqual(detail['job']['status'], 'queued')
+        self.assertEqual(detail['result']['version'], 1)
+        self.assertEqual(self.repo.get(self.rid)['result']['version'], 2)
+
+    def test_list_is_one_snapshot_while_a_job_commits(self):
+        self.summarized()
+        job, _ = self.repo.create_job(self.rid, 'local', 25)
+        pending = ExtractiveSummarizer().summarize(self.repo.get(self.rid))
+        reached, resume, paused = threading.Event(), threading.Event(), []
+        self.addCleanup(resume.set)
+        original = self.repo._last_job
+
+        def pausing(db, replay_id):
+            # Hold the first list read between a row's version count and its job lookup.
+            if not paused:
+                paused.append(True)
+                reached.set()
+                resume.wait(5)
+            return original(db, replay_id)
+
+        self.repo._last_job = pausing
+        listing = {}
+        reader = threading.Thread(target=lambda: listing.update(replays=self.repo.list()), daemon=True)
+        reader.start()
+        self.assertTrue(reached.wait(5))
+        writer = threading.Thread(target=lambda: self.repo.save_result(self.rid, pending, 'local', job_id=job['id']), daemon=True)
+        writer.start()
+        writer.join(1)
+        resume.set()
+        reader.join(5)
+        writer.join(15)
+        self.repo._last_job = original
+        # The row either shows the finished job with its new version count or the queued job with the old one.
+        self.assertEqual((listing['replays'][0]['latestVersion'], listing['replays'][0]['job']['status']), (1, 'queued'))
+        self.assertEqual(self.repo.list()[0]['latestVersion'], 2)
+
 
 class ServiceTests(RepositoryFixture):
     def test_ten_jobs_use_at_most_five_default_workers(self):
@@ -351,6 +418,7 @@ class ReplayApiTests(RepositoryFixture):
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.close)
+        self.session = login(f'http://127.0.0.1:{self.http.server_port}')
 
     def close(self):
         self.http.shutdown()
@@ -361,7 +429,7 @@ class ReplayApiTests(RepositoryFixture):
     def request(self, path, body=None, method='GET', headers=None):
         req = Request(f'http://127.0.0.1:{self.http.server_port}{path}',
                       data=json.dumps(body).encode() if body is not None else None,
-                      headers={'Content-Type': 'application/json', **(headers or {})}, method=method)
+                      headers={'Content-Type': 'application/json', **self.session, **(headers or {})}, method=method)
         try:
             with urlopen(req, timeout=5) as response: return response.status, json.load(response)
         except HTTPError as error:

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { loginStudent } from './e2e-support.mjs'
 
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright')
@@ -54,16 +55,17 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
+  await loginStudent(page, base)
   const srt = await readFile(path.join(root, 'examples/replay-demo.srt'), 'utf8')
   await check('new import accepts a video only, and a saved transcript can be summarized', async () => {
     await page.goto(`${base}/replay`)
     assert.equal(await page.getByLabel('字幕内容（也可粘贴）').count(), 0)
     assert.equal(await page.getByRole('checkbox', { name: '视频画面' }).count(), 0)
     await page.getByLabel('选择视频文件').waitFor()
-    const course = await fetch(`${base}/api/courses`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'stage3-demo', name: '软件工程 · 合成演示课程' }) })
-    assert.equal(course.status, 201)
-    const imported = await fetch(`${base}/api/replays`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId: 'stage3-demo', title: '需求、设计与测试的可追溯关系（合成示例）', filename: 'replay-demo.srt', content: srt }) })
-    assert.equal(imported.status, 201)
+    const course = await page.request.post(`${base}/api/courses`, { data: { id: 'stage3-demo', name: '软件工程 · 合成演示课程' } })
+    assert.equal(course.status(), 201)
+    const imported = await page.request.post(`${base}/api/replays`, { data: { courseId: 'stage3-demo', title: '需求、设计与测试的可追溯关系（合成示例）', filename: 'replay-demo.srt', content: srt } })
+    assert.equal(imported.status(), 201)
     await page.goto(`${base}/replay`)
     await page.getByRole('button', { name: '生成摘要', exact: true }).waitFor()
   })
@@ -74,7 +76,7 @@ try {
     await page.locator('.line.active').waitFor()
     const active = await page.locator('.line.active').textContent()
     assert.ok(active.length > 20)
-    assert.equal((await (await fetch(`${base}/api/catalog`)).json()).tasks.length, 0)
+    assert.equal((await (await page.request.get(`${base}/api/catalog`)).json()).tasks.length, 0)
   })
   await check('editable versions and retained original', async () => {
     await page.getByRole('button', { name: '编辑摘要', exact: true }).click()
@@ -108,7 +110,7 @@ try {
     await page.getByRole('button', { name: '已加入学习任务', exact: true }).waitFor()
     await page.reload()
     await page.getByRole('button', { name: '已加入学习任务', exact: true }).waitFor()
-    assert.equal((await (await fetch(`${base}/api/catalog`)).json()).tasks.length, 1)
+    assert.equal((await (await page.request.get(`${base}/api/catalog`)).json()).tasks.length, 1)
   })
   await page.screenshot({ path: path.join(root, 'test-results/replay-desktop.png'), fullPage: true })
   await check('dashboard completion and version backlink', async () => {
@@ -126,7 +128,7 @@ try {
   await check('materials import, deduplication and course filtering', async () => {
     const source = { title: '合成演示资料', url: 'https://example.org/course/se', locator: '第三阶段' }
     const bundle = { course: { id: 'stage3-demo', name: '软件工程 · 合成演示课程' }, materials: [{ title: '迭代验收说明（合成示例）', category: '课程说明', content: '演示资料导入、字幕整理、确认学习任务。', source }], deadlines: [{ title: '第三阶段演示准备（示例）', due: '2026-11-19T09:00:00+08:00', source }], schedules: [{ title: '软件工程课程（示例）', weekday: 4, startTime: '09:00', endTime: '10:50', location: '示例教室', rawText: '周四 09:00-10:50 示例教室', source }] }
-    const post = () => fetch(`${base}/api/imports`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bundle) })
+    const post = () => page.request.post(`${base}/api/imports`, { data: bundle })
     assert.equal((await (await post()).json()).inserted, 3)
     assert.equal((await (await post()).json()).unchanged, 3)
     await page.getByRole('button', { name: '资料收集', exact: false }).click()

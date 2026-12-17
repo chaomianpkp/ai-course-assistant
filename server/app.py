@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 import re
 import sys
-import secrets
 import tempfile
+from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit, unquote, parse_qs, quote
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from server.auth import Accounts, AuthError, COOKIE_NAME, session_cookie
 from server.domain import CourseImport, ValidationError
 from server.material_files import MaterialStore
 from server.repository import CourseRepository
@@ -26,11 +27,11 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_BODY = 2 * 1024 * 1024
 
 
-def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings=None, speech=None):
-    connector_key = secrets.token_hex(16)
+def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings=None, speech=None, accounts=None):
     materials = MaterialStore(repository.path, ROOT)
     service = replay_service or ReplayService(ReplayRepository(repository))
     service.materials = materials
+    accounts = accounts or Accounts(repository)
     settings = ai_settings or AISettings(Path(repository.path).with_name('ai-config.json'), service)
     replays = service.repository
     speech = speech or LocalSpeech()
@@ -45,13 +46,15 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             super().setup()
             self.connection.settimeout(180)
 
-        def json_response(self, status, data):
+        def json_response(self, status, data, headers=()):
             body = json.dumps(data, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
+            for name, value in headers:
+                self.send_header(name, value)
             self.allow_course_page()
             self.end_headers()
             self.wfile.write(body)
@@ -86,6 +89,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 self.get_response()
             except KeyError as error:
                 self.json_response(404, {'error': str(error).strip("'")})
+            except AuthError as error:
+                self.json_response(error.status, {'error': error.message})
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception:
@@ -97,11 +102,15 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(200, {'status': 'ok', 'mode': 'local-single-user', 'build': build, 'pid': os.getpid()})
             if path.startswith('/api/') and self.headers.get('Host','') not in {f'{h}:{self.server.server_port}' for h in ('127.0.0.1','localhost')}:
                 return self.json_response(403, {'error':'只允许本机域名访问'})
+            if path.startswith('/api/'):
+                self.require_user()
+            if path == '/api/auth/me':
+                return self.json_response(200, {'user': self.user})
             if path == '/api/connector':
                 origin = self.headers.get('Origin')
                 if origin and origin not in {f'http://127.0.0.1:{self.server.server_port}', 'http://127.0.0.1:5173', f'http://localhost:{self.server.server_port}', 'http://localhost:5173'}:
                     return self.json_response(403, {'error':'连接码只能在本机课迹页面查看'})
-                return self.json_response(200, {'pairingCode':connector_key})
+                return self.json_response(200, {'pairingCode': accounts.connector_key(self.user['id'])})
             if path == '/api/materials/storage':
                 return self.json_response(200, materials.status())
             if path == '/api/catalog':
@@ -176,7 +185,20 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             self.end_headers()
             self.wfile.write(body)
 
-        def ensure_local(self, extension=False):
+        def session_token(self):
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get('Cookie', ''))
+            except CookieError:
+                return ''
+            return cookie[COOKIE_NAME].value if COOKIE_NAME in cookie else ''
+
+        def require_user(self):
+            self.user = accounts.user_for_token(self.session_token())
+            if self.user is None:
+                raise AuthError(401, '请先登录')
+
+        def check_request(self, extension=False):
             allowed = {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1')
                        for port in (5173, self.server.server_port)}
             host = self.headers.get('Host', '')
@@ -184,14 +206,16 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 raise ValidationError('只允许本机访问')
             origin = self.headers.get('Origin')
             if extension:
-                key = self.headers.get('X-Keji-Key', '')
-                if not secrets.compare_digest(key, connector_key):
+                user = accounts.user_for_connector(self.headers.get('X-Keji-Key', ''))
+                if user is None:
                     raise ValidationError('连接码无效，请从当前课迹页面重新复制')
-            if not extension and origin and origin not in allowed:
+                return user
+            if origin and origin not in allowed:
                 raise ValidationError('不允许此来源写入')
+            return None
 
         def stream_upload(self, maximum):
-            self.ensure_local()
+            self.check_request()
             if self.headers.get_content_type() != 'application/octet-stream':
                 raise ValidationError('请使用 application/octet-stream')
             try:
@@ -218,7 +242,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             return Path(name)
 
         def read_payload(self, content_type, maximum, extension=False):
-            self.ensure_local(extension)
+            self.check_request(extension)
             if self.headers.get_content_type() != content_type:
                 raise ValidationError('请使用 ' + content_type)
             try:
@@ -242,11 +266,23 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
         def do_POST(self):
             try:
                 endpoint = urlsplit(self.path).path
+                if endpoint in ('/api/auth/register', '/api/auth/login'):
+                    body = self.read_body()
+                    if endpoint.endswith('/register'):
+                        return self.json_response(201, {'user': accounts.register(body)})
+                    user, token = accounts.login(body)
+                    return self.json_response(200, {'user': user}, [('Set-Cookie', session_cookie(token))])
+                if endpoint == '/api/auth/logout':
+                    self.check_request()
+                    accounts.logout(self.session_token())
+                    return self.json_response(200, {'ok': True}, [('Set-Cookie', session_cookie('', 0))])
                 if endpoint == '/api/speech/transcribe':
+                    self.require_user()
                     raw = self.read_payload('audio/wav', MAX_WAV_BYTES)
                     language = parse_qs(urlsplit(self.path).query).get('language', ['auto'])[0]
                     return self.json_response(200, {'cues': speech.transcribe(raw, language)})
                 if endpoint == '/api/speech/media':
+                    self.require_user()
                     self.connection.settimeout(900)
                     uploaded = self.stream_upload(MAX_MEDIA_BYTES)
                     try:
@@ -255,7 +291,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                         uploaded.unlink(missing_ok=True)
                 media = re.fullmatch(r'/api/speech/media/([0-9a-f]{32})/transcribe', endpoint)
                 if media:
-                    self.ensure_local()
+                    self.require_user()
+                    self.check_request()
                     self.connection.settimeout(6 * 60 * 60)
                     query = parse_qs(urlsplit(self.path).query)
                     language = query.get('language', ['auto'])[0]
@@ -267,6 +304,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                         raise ValidationError('请提供有效的音轨起点') from None
                     return self.json_response(200, {'cues': speech.transcribe_media(media[1], start, end, language)})
                 if endpoint == '/api/materials/storage':
+                    self.require_user()
                     return self.json_response(200, materials.set_directory(self.read_body()))
                 stored = re.fullmatch(r'/api/records/([a-f0-9]{24})/files', endpoint)
                 if stored and self.headers.get_content_type() == 'application/octet-stream':
@@ -276,10 +314,15 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     result = materials.save_bytes(stored[1], filename, raw, source, self.headers.get('X-Keji-Type', ''))
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 if stored:
-                    body = self.read_body(extension=self.headers.get('X-Keji-Key') is not None, maximum=29 * 1024 * 1024)
+                    extension = self.headers.get('X-Keji-Key') is not None
+                    if not extension:
+                        self.require_user()
+                    body = self.read_body(extension=extension, maximum=29 * 1024 * 1024)
                     result = materials.save(stored[1], body)
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 attach = re.fullmatch(r'/api/replays/([a-f0-9]{24})/captions', endpoint)
+                if endpoint != '/api/blackboard/imports':
+                    self.require_user()
                 body = self.read_body(extension=endpoint == '/api/blackboard/imports',
                                       maximum=32 * 1024 * 1024 if attach or endpoint in ('/api/replays', '/api/replays/preview') else MAX_BODY)
                 if attach:
@@ -317,6 +360,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(200, repository.save_import(bundle))
             except ValidationError as error:
                 return self.json_response(400, {'error': str(error)})
+            except AuthError as error:
+                return self.json_response(error.status, {'error': error.message})
             except KeyError as error:
                 return self.json_response(404, {'error': str(error).strip("'")})
             except QueueFullError as error:
@@ -335,6 +380,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
         def do_PATCH(self):
             try:
                 path = urlsplit(self.path).path
+                self.require_user()
                 summary_match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/summary', path)
                 body = self.read_body()
                 if summary_match:
@@ -350,6 +396,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(200, setter(match[2], body['done']))
             except ValidationError as error:
                 return self.json_response(400, {'error': str(error)})
+            except AuthError as error:
+                return self.json_response(error.status, {'error': error.message})
             except KeyError:
                 return self.json_response(404, {'error': '记录不存在'})
             except ConflictError as error:
@@ -359,7 +407,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
 
         def do_DELETE(self):
             try:
-                self.ensure_local()
+                self.require_user()
+                self.check_request()
                 match = re.fullmatch(r'/api/speech/media/([0-9a-f]{32})', urlsplit(self.path).path)
                 if not match:
                     return self.json_response(404, {'error': '接口不存在'})
@@ -369,6 +418,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 self.end_headers()
             except ValidationError as error:
                 return self.json_response(400, {'error': str(error)})
+            except AuthError as error:
+                return self.json_response(error.status, {'error': error.message})
             except Exception:
                 return self.json_response(500, {'error': '音轨清理失败'})
 

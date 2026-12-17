@@ -15,6 +15,7 @@ from http.server import ThreadingHTTPServer
 from server.app import handler_for
 from server.domain import CourseImport, ValidationError
 from server.repository import CourseRepository
+from support import login
 
 
 def fixture():
@@ -108,6 +109,7 @@ class ApiTests(unittest.TestCase):
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.base = f'http://127.0.0.1:{cls.server.server_port}'
+        cls.session = login(cls.base)
 
     @classmethod
     def tearDownClass(cls):
@@ -119,7 +121,7 @@ class ApiTests(unittest.TestCase):
 
     def request(self, path, data=None, method=None, headers=None):
         request = Request(self.base + path, data=json.dumps(data).encode() if data is not None else None,
-                          method=method, headers=headers or {'Content-Type': 'application/json'})
+                          method=method, headers={'Content-Type': 'application/json', **self.session, **(headers or {})})
         try:
             with urlopen(request) as result: return result.status, json.load(result)
         except HTTPError as e:
