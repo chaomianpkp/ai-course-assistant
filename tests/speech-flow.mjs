@@ -116,7 +116,7 @@ export async function testSpeechFlow(page, base, check) {
     await btn(form, '校验并预览字幕').click()
     await btn(form, '确认导入字幕').click()
     await expect(detail.getByRole('heading', { name: '单独从声音生成的字幕', exact: true })).toBeVisible()
-    await expect(mode).toHaveValue('local')
+    await expect(mode).toHaveValue('ai')
     assert.ok((await read(selectedId())).cues.every(c => c.kind !== 'frame'))
   })
 

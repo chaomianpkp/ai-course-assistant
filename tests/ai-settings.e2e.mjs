@@ -153,7 +153,7 @@ try {
     const method = page.getByLabel('整理方式', { exact: true })
     assert.equal(await method.inputValue(), '')
     assert.deepEqual(await method.locator('option').allTextContents(), ['请先配置模型'])
-    assert.equal(await page.getByRole('button', { name: '生成摘要', exact: true }).isDisabled(), true)
+    assert.equal(await page.getByRole('button', { name: '重新生成新版本', exact: true }).isDisabled(), true)
   })
   await check('settings tutorial on narrow screen and no browser exceptions', async () => {
     await page.getByRole('button', { name: '配置 AI 服务 →' }).click()
