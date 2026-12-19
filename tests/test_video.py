@@ -274,3 +274,14 @@ class VideoReplayTests(unittest.TestCase):
             self.assertEqual(repo.save_result(USER, rid, result, 'ai')['modalities'], ['frame'])
             self.assertEqual(repo.frame(USER, rid, 'f00001'), self.image)
             self.assertEqual(repo.get(USER, rid)['versions'][0]['version'], 1)
+
+    def test_legacy_rename_stops_with_a_clear_message_when_both_tables_exist(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'clash.sqlite'
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('CREATE TABLE courses (id TEXT PRIMARY KEY, name TEXT NOT NULL)')
+                db.execute('CREATE TABLE legacy_courses (id TEXT PRIMARY KEY, name TEXT NOT NULL)')
+            with self.assertRaisesRegex(RuntimeError, 'courses 和 legacy_courses 同时存在'):
+                CourseRepository(path)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('courses', 'legacy_courses')").fetchone()[0], 2)

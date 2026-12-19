@@ -318,6 +318,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     result = accounts.delete_orphan(target) if orphan else accounts.manage_student(target, match[2], body)
                     if result['dataDeleted']:
                         materials.remove_files(target, paths)
+                        materials.forget_directory(target)
                     return self.json_response(200, {'ok': True})
                 if endpoint == '/api/speech/transcribe':
                     self.require_user()
@@ -477,7 +478,10 @@ def main():
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--db', default=os.environ.get('KEJI_DB_PATH') or str(ROOT / '.local-data' / 'courses.sqlite3'))
     args = parser.parse_args()
-    repository = CourseRepository(args.db)
+    try:
+        repository = CourseRepository(args.db)
+    except RuntimeError as error:
+        raise SystemExit(str(error))
     service = ReplayService(ReplayRepository(repository))
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(repository, replay_service=service))
     print(f'课迹本地服务：http://127.0.0.1:{args.port}', flush=True)

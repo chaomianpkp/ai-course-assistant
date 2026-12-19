@@ -279,8 +279,8 @@ class AccountIsolationTests(unittest.TestCase):
 
     def test_same_course_and_source_are_stored_once_per_account(self):
         body = fixture()
-        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['inserted'], 2)
-        self.assertEqual(self.repo.save_import(OTHER, CourseImport.parse(body))['inserted'], 2)
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['importId'], 1)
+        self.assertEqual(self.repo.save_import(OTHER, CourseImport.parse(body))['importId'], 1)
         deadline = self.repo.catalog(USER)['deadlines'][0]
         self.repo.set_done(USER, deadline['id'], True)
         mine, theirs = self.repo.catalog(USER), self.repo.catalog(OTHER)
@@ -288,7 +288,8 @@ class AccountIsolationTests(unittest.TestCase):
         self.assertEqual((len(theirs['courses']), len(theirs['materials']), theirs['deadlines'][0]['done']), (1, 1, False))
         changed = fixture()
         changed['materials'][0]['content'] = '更新后的要求'
-        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(changed))['updated'], 1)
+        again = self.repo.save_import(USER, CourseImport.parse(changed))
+        self.assertEqual((again['updated'], again['importId']), (1, 2))
         self.assertEqual(self.repo.catalog(OTHER)['materials'][0]['content'], '完成OOA分析与设计')
         material = mine['materials'][0]['id']
         self.assertEqual([v['record']['content'] for v in self.repo.history(OTHER, material)], ['完成OOA分析与设计'])
@@ -377,10 +378,9 @@ class MaterialIsolationTests(unittest.TestCase):
         self.assertEqual(self.call(f'/api/replays/{rid}/jobs', choice, 'POST', self.bob)[0], 202)
         alice, bob = current_user(self.base, self.alice), current_user(self.base, self.bob)
         store = MaterialStore(self.repo.path, ROOT)
-        self.assertEqual([path.split('/')[0] for path in store.paths_of(alice)], [alice])
-        self.assertEqual([path.split('/')[0] for path in store.paths_of(bob)], [bob])
-        self.assertTrue((store.directory(alice) / store.paths_of(alice)[0]).is_file())
-        self.assertTrue((store.directory(bob) / store.paths_of(bob)[0]).is_file())
+        self.assertEqual([relative.split('/')[0] for _root, relative in store.paths_of(alice)], [alice])
+        self.assertEqual([relative.split('/')[0] for _root, relative in store.paths_of(bob)], [bob])
+        self.assertTrue(all((root / relative).is_file() for root, relative in store.paths_of(alice) + store.paths_of(bob)))
         # 资料目录各设各的。
         chosen = Path(self.temp.name) / 'mine'
         self.assertTrue(self.call('/api/materials/storage', {'directory': str(chosen)}, 'POST')[1]['custom'])

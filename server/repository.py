@@ -40,6 +40,10 @@ class CourseRepository:
         with closing(self.connect()) as db, db:
             legacy = self._legacy_tables(db)
             if legacy:
+                clash = [name for name in legacy if _table_exists(db, f'legacy_{name}')]
+                if clash:
+                    raise RuntimeError('数据库升级失败：' + '、'.join(f'{name} 和 legacy_{name}' for name in clash)
+                                       + ' 同时存在。请先备份数据库，确认两张表的内容后手动删除或改名其中一张。')
                 db.execute('DROP INDEX IF EXISTS one_active_replay_job')
                 for name in legacy:
                     db.execute(f'ALTER TABLE {name} RENAME TO legacy_{name}')
@@ -108,10 +112,12 @@ class CourseRepository:
                 db.execute('INSERT INTO history VALUES (?,?,?,?,?)', (user_id, record['id'], version, encoded, now))
             if bundle.collection is not None:
                 db.execute('INSERT INTO course_sync VALUES (?,?,?) ON CONFLICT(user_id, course_id) DO UPDATE SET data=excluded.data', (user_id, bundle.course['id'], json.dumps(bundle.collection, ensure_ascii=False,sort_keys=True)))
-            cursor = db.execute('INSERT INTO imports(user_id, created_at, summary) VALUES (?,?,?)', (user_id, now, json.dumps(counts)))
+            db.execute('INSERT INTO imports(user_id, created_at, summary) VALUES (?,?,?)', (user_id, now, json.dumps(counts)))
+            # A per-account ordinal: the global row id would tell one student how many imports others made in between.
+            import_id = db.execute('SELECT COUNT(*) FROM imports WHERE user_id=?', (user_id,)).fetchone()[0]
             materials = [{'id': record['id'], 'source': record['source']}
                          for record in bundle.records if record['kind'] == 'material']
-            return dict(counts, importId=cursor.lastrowid, materials=materials)
+            return dict(counts, importId=import_id, materials=materials)
 
     def catalog(self, user_id):
         with closing(self.connect()) as db:

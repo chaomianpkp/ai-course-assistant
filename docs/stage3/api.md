@@ -47,7 +47,7 @@ sequenceDiagram
 |POST|`/api/replays/merge`|`{replayIds,courseId,title?}` 将至少两条记录联合保存。相同课程和同一组原始记录返回同一个 ID|
 |GET|`/api/replays/:id/frames/:frameId`|返回引用的原始 JPEG。合并记录也支持使用合并后分配的画面 ID|
 |POST|`/api/replays/:id/jobs`|`{provider,modalities?,materialFile?}`。来源为 `frame`、`subtitle` 的非空子集，省略时使用全部。`materialFile` 为 `{recordId,fileId}`，指向本课程已保存的课件。相同请求复用运行中的任务，改变来源、课件或方式返回 409|
-|GET|`/api/jobs/:id`|`queued/running/succeeded/failed`、错误码、结果版本|
+|GET|`/api/jobs/:id`|`queued/running/succeeded/failed`、错误码、结果版本、账号 ID `userId`（调用者自己的）|
 |GET|`/api/replays/:id/versions/:version`|历史摘要及当时的引用|
 |PATCH|`/api/replays/:id/summary`|`{baseVersion,chapters}`；新建人工编辑版本，旧版本冲突返回 409|
 |POST|`/api/replays/:id/tasks`|`{confirmed:true,version,chapterIds:["p1"]}`；每讲最多一条，重复返回同一任务|
@@ -92,7 +92,7 @@ sequenceDiagram
 
 `GET /api/health`、注册和登录之外的所有 `/api` 接口都要求有效会话，未登录返回 401 `请先登录`，鉴权未通过时不解析请求体。拒绝写入后，连接关闭前最多丢弃 64 KiB 在途数据，避免 Windows 客户端收不到错误响应。教学网扩展不携带 Cookie：连接码 `GET /api/connector` 只发给已登录学生，每个账号一个，退出登录即失效；`POST /api/blackboard/imports` 仍凭 `X-Keji-Key` 写入。写接口继续校验 Host 与 Origin，Cookie 会话因此不会被跨站请求利用。
 
-登录决定谁能读写课程数据，课程数据按账号隔离：每个学生只看到和修改自己的课程、资料、课件文件、回放和学习任务，访问其他账号的记录返回 404。两位学生用同一个课程编号或导入同一份字幕时各存一份。旧版单用户库升级时，表改名为 `legacy_*` 保留但不迁移，需要重新导入。管理员会话不能读写课程、查看模型设置或获取教学网连接码。
+登录决定谁能读写课程数据，课程数据按账号隔离：每个学生只看到和修改自己的课程、资料、课件文件、回放和学习任务，访问其他账号的记录返回 404。两位学生用同一个课程编号或导入同一份字幕时各存一份。旧版单用户库升级时，表改名为 `legacy_*` 保留但不迁移，需要重新导入。管理员会话不能读写课程、查看模型设置或获取教学网连接码。AI 设置（`ai-config.json`）仍是全站一份，所有学生共用同一个模型配置和密钥。
 
 ### 管理员
 
@@ -107,7 +107,7 @@ sequenceDiagram
 | GET | `/api/admin/orphans` | 返回 `{orphans:[{userId,email,deletedAt,deletedBy,data:{courses,records,replays,tasks,files,bytes}}]}`，账号已删除但数据保留的记录 |
 | POST | `/api/admin/orphans/{id}/delete` | 删除该无主数据及课件文件；不存在或已删除返回 404 |
 
-写入时校验目标 ID 和当前邮箱。修改管理员返回 403，找不到用户返回 404，邮箱已变更返回 409，格式错误返回 400。成功后撤销该学生全部会话与连接码。删除账号时，`data` 省略或为 `keep` 会保留该学生的课程数据，并在 `orphaned_accounts` 记下原邮箱、删除时间和管理员，之后由 `GET /api/admin/orphans` 列出、`POST /api/admin/orphans/{id}/delete` 清除；`data` 为 `delete` 则在同一事务里删除该学生的全部业务行和课件文件，不留无主数据；其他取值返回 400。`account_events` 的操作记为 `delete`、`delete-data` 或 `purge`。SQLite 新增 `account_events` 记录操作者 ID、目标 ID、操作和时间，`temporary_passwords` 只记账号 ID 和失效时间。临时密码沿用原密码的哈希存储。
+前三个接口写入时校验目标 ID 和当前邮箱，清除无主数据只校验目标 ID。修改管理员返回 403，找不到用户或无主数据返回 404，邮箱已变更返回 409，格式错误返回 400。成功后撤销该学生全部会话与连接码。删除账号时，`data` 省略或为 `keep` 会保留该学生的课程数据，并在 `orphaned_accounts` 记下原邮箱、删除时间和管理员，之后由 `GET /api/admin/orphans` 列出、`POST /api/admin/orphans/{id}/delete` 清除；`data` 为 `delete` 则在同一事务里删除该学生的全部业务行，提交后按每个文件保存时的目录删除课件文件，并清除该账号的资料目录设置，不留无主数据；其他取值返回 400。`account_events` 的操作记为 `delete`、`delete-data` 或 `purge`。SQLite 新增 `account_events` 记录操作者 ID、目标 ID、操作和时间，`temporary_passwords` 只记账号 ID 和失效时间。临时密码沿用原密码的哈希存储。
 
 用有效临时密码登录时，`POST /api/auth/login` 返回 428 且不设置会话。客户端重新提交 `email`、临时 `password` 和不同的 `newPassword`（8 至 128 位），成功后才签发会话。过期返回 401，需再次重置。
 

@@ -323,6 +323,11 @@ class AuthApiTests(unittest.TestCase):
             self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', session)[0], 200)
             material = self.call('/api/catalog', headers=session)[1]['materials'][0]
             self.assertEqual(self.call(f"/api/records/{material['id']}/files", file_body, 'POST', session)[0], 201)
+            # 第二个文件存在另一个资料目录：删除账号数据时两个目录里的文件都要清掉。
+            self.assertEqual(self.call('/api/materials/storage', {'directory': str(Path(self.temp.name) / 'slides')},
+                                       'POST', session)[0], 200)
+            second = {'filename': '第2讲.txt', 'contentBase64': base64.b64encode('课件二'.encode()).decode()}
+            self.assertEqual(self.call(f"/api/records/{material['id']}/files", second, 'POST', session)[0], 201)
             rid = self.call('/api/replays', replay, 'POST', session)[1]['id']
             status, job, _ = self.call(f'/api/replays/{rid}/jobs', {'provider': 'ai'}, 'POST', session)
             self.assertEqual(status, 202)
@@ -343,10 +348,14 @@ class AuthApiTests(unittest.TestCase):
             seed(session)
         user = self.call('/api/auth/me', headers=student)[1]['user']
         other_user = self.call('/api/auth/me', headers=other)[1]['user']
+        keeper_user = self.call('/api/auth/me', headers=keeper)[1]['user']
         store = MaterialStore(self.repo.path, ROOT)
-        files = {name: store.directory(uid) / store.paths_of(uid)[0]
-                 for name, uid in (('student', user['id']), ('other', other_user['id']))}
-        self.assertTrue(all(path.is_file() for path in files.values()))
+        files = {name: [root / relative for root, relative in store.paths_of(uid)]
+                 for name, uid in (('student', user['id']), ('other', other_user['id']), ('keeper', keeper_user['id']))}
+        self.assertEqual({name: len(paths) for name, paths in files.items()}, {'student': 2, 'other': 2, 'keeper': 2})
+        self.assertEqual({name: len({path.parent.parent.parent.parent for path in paths}) for name, paths in files.items()},
+                         {'student': 2, 'other': 2, 'keeper': 2})
+        self.assertTrue(all(path.is_file() for paths in files.values() for path in paths))
         path = '/api/admin/users/' + user['id']
         self.assertEqual(self.call(path + '/delete', {'currentEmail': user['email'], 'data': 'maybe'}, 'POST', admin)[0], 400)
         self.assertEqual(self.call('/api/auth/me', headers=student)[0], 200)
@@ -358,19 +367,22 @@ class AuthApiTests(unittest.TestCase):
         self.assertEqual(len(orphans), 1)
         self.assertEqual((orphans[0]['userId'], orphans[0]['email'], orphans[0]['deletedBy']),
                          (user['id'], user['email'], self.owner['id']))
-        self.assertEqual(orphans[0]['data'], {'courses': 1, 'records': 2, 'replays': 1, 'tasks': 1, 'files': 1, 'bytes': 6})
-        self.assertTrue(files['student'].is_file())
+        self.assertEqual(orphans[0]['data'], {'courses': 1, 'records': 2, 'replays': 1, 'tasks': 1, 'files': 2, 'bytes': 15})
+        self.assertTrue(all(path.is_file() for path in files['student']))
         # 一并删除：不留无主数据，文件也删除。
         self.assertEqual(self.call('/api/admin/users/' + other_user['id'] + '/delete',
                                    {'currentEmail': other_user['email'], 'data': 'delete'}, 'POST', admin)[0], 200)
         self.assertEqual([item['userId'] for item in self.call('/api/admin/orphans', headers=admin)[1]['orphans']], [user['id']])
-        self.assertFalse(files['other'].is_file())
+        self.assertFalse(any(path.exists() for path in files['other']))
+        self.assertFalse(MaterialStore(self.repo.path, ROOT).status(other_user['id'])['custom'])
         # 清除无主数据。
         self.assertEqual(self.call(f"/api/admin/orphans/{user['id']}/delete", {}, 'POST', admin)[0], 200)
         self.assertEqual(self.call('/api/admin/orphans', headers=admin)[1]['orphans'], [])
         self.assertEqual(self.call(f"/api/admin/orphans/{user['id']}/delete", {}, 'POST', admin)[0], 404)
-        self.assertFalse(files['student'].is_file())
-        # 第三个学生的数据不受影响。
+        self.assertFalse(any(path.exists() for path in files['student']))
+        self.assertFalse(MaterialStore(self.repo.path, ROOT).status(user['id'])['custom'])
+        # 第三个学生的数据和文件不受影响。
+        self.assertTrue(all(path.is_file() for path in files['keeper']))
         catalog = self.call('/api/catalog', headers=keeper)[1]
         self.assertEqual((len(catalog['courses']), len(catalog['materials']), len(catalog['replays']), len(catalog['tasks'])),
                          (1, 1, 1, 1))

@@ -43,9 +43,12 @@ class MaterialStore:
                     user_id TEXT NOT NULL, id TEXT NOT NULL, record_id TEXT NOT NULL, filename TEXT NOT NULL,
                     relative_path TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
                     media_type TEXT NOT NULL, source_url TEXT NOT NULL, page_count INTEGER,
-                    pages TEXT NOT NULL, saved_at TEXT NOT NULL,
+                    pages TEXT NOT NULL, saved_at TEXT NOT NULL, root TEXT,
                     PRIMARY KEY(user_id, id), UNIQUE(user_id, record_id, sha256))
             ''')
+            if 'root' not in {row['name'] for row in db.execute('PRAGMA table_info(material_files)')}:
+                # Tables made before roots were recorded: those rows resolve under the account's directory at deletion time.
+                db.execute('ALTER TABLE material_files ADD COLUMN root TEXT')
 
     def connect(self):
         db = sqlite3.connect(self.db_path, timeout=10)
@@ -100,13 +103,23 @@ class MaterialStore:
                 directories.pop(user_id, None)
             else:
                 directories[user_id] = value
-            if directories:
-                temporary = self.config_path.with_suffix('.json.tmp')
-                temporary.write_text(json.dumps({'directories': directories}, ensure_ascii=False), encoding='utf-8')
-                temporary.replace(self.config_path)
-            else:
-                self.config_path.unlink(missing_ok=True)
+            self._write(directories)
         return self.status(user_id)
+
+    def forget_directory(self, user_id):
+        """Drop one account's directory choice once its files are gone."""
+        with self.config_lock:
+            directories = self._configured()
+            if directories.pop(user_id, None) is not None:
+                self._write(directories)
+
+    def _write(self, directories):
+        if directories:
+            temporary = self.config_path.with_suffix('.json.tmp')
+            temporary.write_text(json.dumps({'directories': directories}, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(self.config_path)
+        else:
+            self.config_path.unlink(missing_ok=True)
 
     def save(self, user_id, record_id, body):
         if not isinstance(body, dict):
@@ -139,7 +152,8 @@ class MaterialStore:
         file_id = hashlib.sha256(f'{record_id}:{digest}'.encode()).hexdigest()[:24]
         # The account id comes first so two accounts holding the same record never share a path.
         relative = Path(user_id) / record['courseId'] / record_id / f'{file_id}{Path(filename).suffix.lower()}'
-        target = self._place(user_id, relative)
+        root = self._resolve(user_id)
+        target = self._under(root, relative)
         pages = extract_pages(filename, data)
         now = datetime.now(timezone.utc).isoformat()
         page_count = len(pages) or None
@@ -151,10 +165,11 @@ class MaterialStore:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             db.execute(
-                'INSERT INTO material_files VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO material_files (user_id,id,record_id,filename,relative_path,size,sha256,media_type,source_url,page_count,pages,saved_at,root)'
+                ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (user_id, file_id, record_id, filename, relative.as_posix(), len(data), digest,
                  MEDIA_TYPES[Path(filename).suffix.lower()], source_url, page_count,
-                 json.dumps(pages, ensure_ascii=False), now))
+                 json.dumps(pages, ensure_ascii=False), now, str(root)))
         return {'id': file_id, 'filename': filename, 'size': len(data), 'pageCount': page_count,
                 'sourceUrl': source_url, 'savedAt': now, 'duplicate': False}
 
@@ -192,31 +207,40 @@ class MaterialStore:
                 'mediaType': media_type, 'pageCount': row['page_count'], 'data': data}
 
     def paths_of(self, user_id):
-        """Relative paths of the files one account owns; read before its rows are deleted."""
+        """Where one account's files are stored: the directory each was saved in and its relative path."""
         with closing(self.connect()) as db:
-            return [row[0] for row in db.execute('SELECT relative_path FROM material_files WHERE user_id=?', (user_id,))]
+            rows = db.execute('SELECT root, relative_path FROM material_files WHERE user_id=?', (user_id,)).fetchall()
+        current, files = None, []
+        for row in rows:
+            if not row['root']:
+                if current is None:
+                    current = self.directory(user_id).resolve()
+                files.append((current, row['relative_path']))
+            else:
+                files.append((Path(row['root']), row['relative_path']))
+        return files
 
-    def remove_files(self, user_id, relatives):
-        """Delete stored bytes whose rows are gone. A path another row still references stays."""
+    def remove_files(self, user_id, files):
+        """Delete stored bytes whose rows are gone, each under the directory it was saved in.
+
+        A relative path another row still references stays, so one account's deletion never removes another's copy.
+        """
         with closing(self.connect()) as db:
             kept = {row[0] for row in db.execute('SELECT relative_path FROM material_files')}
-        try:
-            root = self.directory(user_id).resolve()
-        except ValidationError:
-            return
-        for relative in relatives:
+        for root, relative in files:
             if relative in kept:
                 continue
             try:
-                target = (root / relative).resolve()
-                if root == target or root not in target.parents:
+                root = root.resolve()
+                target = self._under(root, relative)
+                if not target.is_file():
                     continue
-                target.unlink(missing_ok=True)
+                target.unlink()
                 parent = target.parent
                 while parent != root and root in parent.parents and not any(parent.iterdir()):
                     parent.rmdir()
                     parent = parent.parent
-            except OSError:
+            except (OSError, ValidationError):
                 pass
 
     def _material(self, user_id, record_id):
@@ -235,15 +259,22 @@ class MaterialStore:
             raise KeyError('资料文件不存在')
         return row
 
-    def _place(self, user_id, relative):
+    def _resolve(self, user_id):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', user_id):
             raise ValidationError('账号标识无效')
         root = self.directory(user_id).resolve()
         root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    @staticmethod
+    def _under(root, relative):
         target = (root / relative).resolve()
         if root != target and root not in target.parents:
             raise ValidationError('文件路径超出资料目录')
         return target
+
+    def _place(self, user_id, relative):
+        return self._under(self._resolve(user_id), relative)
 
     def _validate_directory(self, raw):
         if len(raw) > 240:
