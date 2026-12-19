@@ -72,10 +72,6 @@ watch(selectedId, () => { materialKey.value = '' })
 const modeLabel = value => ({ local: '本地原文摘录', ai: 'AI 生成 · 待核对', manual: '人工编辑' }[value] || value)
 const statusLabel = value => ({ queued: '排队中', running: '正在整理', succeeded: '整理完成', failed: '整理失败' }[value] || '待整理')
 const isBehind = detail => detail?.job?.status === 'succeeded' && detail.job.resultVersion > (detail.versions?.[0]?.version || 0)
-const time = value => {
-  const secs = Math.floor(value)
-  return [Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60].map(x => String(x).padStart(2, '0')).join(':')
-}
 watch(search, () => { cuePage.value = 0 })
 watch(visible, list => {
   // An import already in flight can change the course after editing starts.
@@ -231,13 +227,24 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
       <article v-if="selected" class="detail replay-detail">
         <span class="badge">{{ courseName(selected.courseId) }}</span><h2>{{ selected.title }}</h2>
         <p v-if="selected.sourceRecords" class="meta">原始回放：{{ selected.sourceRecords.map(r => r.title).join('、') }}。引用时间对应各自的原始回放。</p>
-        <p v-else class="meta">{{ selected.cues.length }} 个片段 · {{ selected.durationFromSubtitles ? '字幕覆盖到' : '回放时长' }} {{ time(selected.duration) }}</p>
         <p v-if="selected.sampling" class="meta">取样范围 {{ evidenceTime(selected.sampling.start) }} 至 {{ evidenceTime(selected.sampling.end) }} · {{ selected.sampling.mode === 'interval' ? '每 ' + selected.sampling.interval + ' 秒' : '均匀取样' }} · 上限 {{ selected.sampling.limit }} 张</p>
         <a v-if="selected.sourceUrl" :href="selected.sourceUrl" target="_blank" rel="noopener noreferrer" class="cite">打开原始回放 ↗</a>
         <section v-if="result" aria-label="回放摘要">
-          <div class="section-title knowledge-head"><h2>章节与知识点</h2><div class="actions"><button class="primary" :disabled="busy || versionLoading || !chosen.length || !!selected.taskId" @click="confirmTask">{{ selected.taskId ? '已加入学习任务' : `确认成学习任务（${chosen.length} 个知识点）` }}</button><label>摘要版本<select v-model="viewingVersion" :disabled="editing || busy" @change="loadVersion"><option value="latest">最新版本</option><option v-for="v in selected.versions" :key="v.version" :value="String(v.version)">v{{ v.version }} · {{ modeLabel(v.provider) }}</option></select></label></div></div>
-          <p class="meta">v{{ result.version }} · {{ modeLabel(result.provider) }} · {{ new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) }}（北京时间）</p>
-          <p v-if="result.modalities" class="meta">此版本使用：{{ versionSources(result) }}</p>
+          <div class="summary-version">
+            <select aria-label="摘要版本" v-model="viewingVersion" :disabled="editing || busy" @change="loadVersion">
+              <option value="latest">最新版本</option>
+              <option v-for="v in selected.versions" :key="v.version" :value="String(v.version)">v{{ v.version }} · {{ modeLabel(v.provider) }}</option>
+            </select>
+            <span class="badge">v{{ result.version }} · {{ modeLabel(result.provider) }}</span>
+            <span v-if="versionSources(result)" class="version-source">来源：{{ versionSources(result) }}</span>
+            <time class="meta" :datetime="result.createdAt" :title="new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) + '（北京时间）'">
+              {{ new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' }) }}
+            </time>
+          </div>
+          <div class="section-title knowledge-head">
+            <h2>章节与知识点</h2>
+            <button class="primary" :disabled="busy || versionLoading || !chosen.length || !!selected.taskId" @click="confirmTask">{{ selected.taskId ? '已加入学习任务' : `确认成学习任务（${chosen.length} 个知识点）` }}</button>
+          </div>
           <form v-if="editing" @submit.prevent="saveEdit">
             <p id="course-edit-hint" class="note" role="status">请先保存或取消编辑，再切换课程或导入回放。</p>
             <div v-for="(chapter, index) in draft" :key="index" class="edit-chapter"><label>章节 {{ index + 1 }} 标题<input v-model="chapter.title" required maxlength="160" /></label><label>知识点摘要<textarea v-model="chapter.summary" rows="5" required maxlength="5000" /></label><p class="meta">保留此章节原有字幕引用，请确保修改内容仍有原文依据。</p></div>

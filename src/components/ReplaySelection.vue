@@ -48,8 +48,7 @@ async function openPicked() {
       <input v-model="picked" type="checkbox" :value="item.id" :aria-label="'勾选回放：' + item.title" :disabled="disabled || saving" />
       <button class="lecture" :aria-pressed="selectedId === item.id" :disabled="disabled || saving" @click="emit('select', item.id)">
         <span class="badge pine">{{ courseName(item.courseId) }}</span><h3>{{ item.title }}</h3>
-        <p class="meta">{{ item.cueCount }} 个来源片段 · {{ item.sourceRecords ? item.sourceRecords.length + ' 条原始回放' : evidenceTime(item.duration) }}</p>
-        <p class="meta">{{ item.latestVersion ? '已保存 ' + item.latestVersion + ' 个摘要版本' : '等待首次整理' }}</p>
+        <p class="meta">{{ item.sourceRecords ? item.sourceRecords.length + ' 条原始回放' : evidenceTime(item.duration) }} · {{ item.latestVersion ? '已保存 ' + item.latestVersion + ' 个摘要版本' : '等待首次整理' }}</p>
       </button>
     </div>
     <form v-if="picked.length" class="merge-form" @submit.prevent="openPicked">
