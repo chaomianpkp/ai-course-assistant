@@ -6,6 +6,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import tempfile
 from http.cookies import CookieError, SimpleCookie
@@ -58,6 +59,18 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             self.allow_course_page()
             self.end_headers()
             self.wfile.write(body)
+            if status in (401, 403) and self.command in ('POST', 'PATCH'):
+                # Windows can reset a closed socket with an unread upload before the
+                # client sees the rejection. Finish the response first, then discard
+                # at most one small pending packet without parsing it or waiting for EOF.
+                self.close_connection = True
+                try:
+                    self.wfile.flush()
+                    self.connection.shutdown(socket.SHUT_WR)
+                    self.connection.settimeout(0.1)
+                    self.connection.recv(65536)
+                except OSError:
+                    pass
 
         def allow_course_page(self):
             origin = self.headers.get('Origin')
@@ -103,14 +116,19 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             if path.startswith('/api/') and self.headers.get('Host','') not in {f'{h}:{self.server.server_port}' for h in ('127.0.0.1','localhost')}:
                 return self.json_response(403, {'error':'只允许本机域名访问'})
             if path.startswith('/api/'):
-                self.require_user()
+                if path.startswith('/api/admin/'):
+                    self.require_admin()
+                    if path == '/api/admin/users':
+                        return self.json_response(200, {'users': accounts.students()})
+                    return self.json_response(404, {'error': '接口不存在'})
+                self.require_user(allow_admin=path == '/api/auth/me')
             if path == '/api/auth/me':
                 return self.json_response(200, {'user': self.user})
             if path == '/api/connector':
                 origin = self.headers.get('Origin')
                 if origin and origin not in {f'http://127.0.0.1:{self.server.server_port}', 'http://127.0.0.1:5173', f'http://localhost:{self.server.server_port}', 'http://localhost:5173'}:
                     return self.json_response(403, {'error':'连接码只能在本机课迹页面查看'})
-                return self.json_response(200, {'pairingCode': accounts.connector_key(self.user['id'])})
+                return self.json_response(200, {'pairingCode': accounts.connector_key(self.session_token())})
             if path == '/api/materials/storage':
                 return self.json_response(200, materials.status())
             if path == '/api/catalog':
@@ -193,10 +211,17 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return ''
             return cookie[COOKIE_NAME].value if COOKIE_NAME in cookie else ''
 
-        def require_user(self):
+        def require_user(self, allow_admin=False):
             self.user = accounts.user_for_token(self.session_token())
             if self.user is None:
                 raise AuthError(401, '请先登录')
+            if self.user.get('isAdmin') and not allow_admin:
+                raise AuthError(403, '管理员不能访问课程数据')
+
+        def require_admin(self):
+            self.require_user(allow_admin=True)
+            if not self.user.get('isAdmin'):
+                raise AuthError(403, '仅管理员可操作')
 
         def check_request(self, extension=False):
             allowed = {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1')
@@ -276,6 +301,13 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     self.check_request()
                     accounts.logout(self.session_token())
                     return self.json_response(200, {'ok': True}, [('Set-Cookie', session_cookie('', 0))])
+                if endpoint.startswith('/api/admin/'):
+                    self.require_admin()
+                    match = re.fullmatch(r'/api/admin/users/([a-f0-9]{24})/(email|reset|delete)', endpoint)
+                    if not match:
+                        return self.json_response(404, {'error': '接口不存在'})
+                    accounts.manage_student(match[1], match[2], self.read_body(maximum=4096))
+                    return self.json_response(200, {'ok': True})
                 if endpoint == '/api/speech/transcribe':
                     self.require_user()
                     raw = self.read_payload('audio/wav', MAX_WAV_BYTES)

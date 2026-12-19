@@ -5,13 +5,14 @@ import MaterialsView from './views/MaterialsView.vue'
 import ReplayView from './views/ReplayView.vue'
 import AISettingsView from './views/AISettingsView.vue'
 import ReplayGuideView from './views/ReplayGuideView.vue'
+import AdminView from './views/AdminView.vue'
 import LoginView from './views/LoginView.vue'
 import { useCourseStore } from './composables/useCourseStore'
 import { usePlatform } from './composables/usePlatform'
 import { formatToday } from './data/catalog'
 import { useRouter } from './router'
 
-const nav = [
+const studentNav = [
   { to: '/', label: '课程看板', hint: '课表、截止、学习任务' },
   { to: '/materials', label: '资料收集', hint: '通知、作业和课件' },
   { to: '/replay', label: '回放整理', hint: '视频、字幕和要点' },
@@ -27,6 +28,7 @@ const views = {
 }
 
 const titles = {
+  '/admin': '用户管理',
   '/': '课程看板',
   '/materials': '资料收集',
   '/replay': '回放整理',
@@ -37,12 +39,18 @@ const titles = {
 const { path, push } = useRouter()
 const { state } = usePlatform()
 const { data, load, logout } = useCourseStore()
+const admin = computed(() => data.user?.isAdmin)
+const nav = computed(() => admin.value ? [{ to: '/admin', label: '用户管理', hint: '学生账号' }] : studentNav)
+watch([() => data.user, path], ([user, route]) => {
+  if (user?.isAdmin && route !== '/admin') push('/admin')
+  if (user && !user.isAdmin && route === '/admin') push('/')
+})
 const courses = computed(() => data.courses)
 onMounted(load)
 watch([path, () => data.courses.length], () => {
   if (state.courseId !== 'all' && !courses.value.some((c) => c.id === state.courseId)) state.courseId = 'all'
 })
-const view = computed(() => views[path.value] || null)
+const view = computed(() => admin.value ? AdminView : views[path.value] || null)
 const activeView = ref(null)
 const todayLabel = formatToday()
 
@@ -91,7 +99,7 @@ async function signOut() {
         </button>
       </nav>
       <div v-if="data.user" class="rail-foot">
-        <p>当前学生</p>
+        <p>{{ admin ? '管理员' : '当前学生' }}</p>
         <strong class="account">{{ data.user.email }}</strong>
         <button type="button" @click="signOut">退出登录</button>
       </div>
@@ -99,7 +107,7 @@ async function signOut() {
 
     <div class="stage">
       <template v-if="data.user">
-        <header class="topbar">
+        <header v-if="!admin" class="topbar">
           <p>2026 秋季学期 · {{ todayLabel }}</p>
           <label class="course-select">
             查看课程
