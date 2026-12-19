@@ -1,5 +1,5 @@
 <script setup>
-import { computed, watch, onMounted } from 'vue'
+import { computed, watch, onMounted, ref } from 'vue'
 import DashboardView from './views/DashboardView.vue'
 import MaterialsView from './views/MaterialsView.vue'
 import ReplayView from './views/ReplayView.vue'
@@ -43,6 +43,7 @@ watch([path, () => data.courses.length], () => {
   if (state.courseId !== 'all' && !courses.value.some((c) => c.id === state.courseId)) state.courseId = 'all'
 })
 const view = computed(() => views[path.value] || null)
+const activeView = ref(null)
 const todayLabel = formatToday()
 
 watch(
@@ -102,7 +103,8 @@ async function signOut() {
           <p>2026 秋季学期 · {{ todayLabel }}</p>
           <label class="course-select">
             查看课程
-            <select v-model="state.courseId" aria-label="按课程筛选">
+            <select v-model="state.courseId" aria-label="按课程筛选" :disabled="activeView?.editingReplay"
+              :aria-describedby="activeView?.editingReplay ? 'course-edit-hint' : undefined">
               <option value="all">全部课程</option>
               <option v-for="course in courses" :key="course.id" :value="course.id">
                 {{ course.name }}
@@ -111,7 +113,7 @@ async function signOut() {
           </label>
         </header>
         <div v-if="data.error" class="page"><p class="note block" role="alert">{{ data.error }}</p><button class="ghost" @click="load">重新连接</button></div>
-        <component :is="view" v-if="view" />
+        <component :is="view" v-if="view" ref="activeView" />
         <main v-else class="page">
           <p class="kicker">课迹</p>
           <h1>没有这个页面</h1>

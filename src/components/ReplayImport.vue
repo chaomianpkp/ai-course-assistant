@@ -5,6 +5,7 @@ import { usePlatform } from '../composables/usePlatform'
 import SpeechInput from './SpeechInput.vue'
 
 const emit = defineEmits(['imported'])
+const props = defineProps({ editing: Boolean })
 const { data, load } = useCourseStore()
 const { state } = usePlatform()
 const form = reactive({ courseId: '', newId: '', newName: '', title: '', sourceUrl: '' })
@@ -62,7 +63,7 @@ async function check() {
   finally { busy.value = false }
 }
 async function save() {
-  if (!preview.value || busy.value) return
+  if (!preview.value || busy.value || props.editing) return
   busy.value = true
   error.value = ''
   const body = payload.value
@@ -104,7 +105,7 @@ async function save() {
     <div v-if="preview" class="preview-box">
       <h3>已识别 {{ preview.cueCount }} 段字幕 · {{ preview.duration }} 秒</h3>
       <p v-for="cue in preview.sample" :key="cue.id" class="meta">{{ cue.start }}–{{ cue.end }} 秒 · {{ cue.text }}</p>
-      <button class="primary" :disabled="busy || transcribing" @click="save">确认导入字幕</button>
+      <button class="primary" :disabled="busy || transcribing || editing" @click="save">确认导入字幕</button>
     </div>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <p v-if="note" class="note ok" role="status">{{ note }}</p>

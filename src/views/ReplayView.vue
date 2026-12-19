@@ -50,6 +50,7 @@ const chosen = ref([])
 const viewingVersion = ref('latest')
 const versionLoading = ref(false)
 const editing = ref(false)
+defineExpose({ editingReplay: editing })
 const draft = ref([])
 const activeCue = ref('')
 const search = ref('')
@@ -77,6 +78,11 @@ const time = value => {
 }
 watch(search, () => { cuePage.value = 0 })
 watch(visible, list => {
+  // An import already in flight can change the course after editing starts.
+  if (editing.value && selected.value && state.courseId !== 'all' && state.courseId !== selected.value.courseId) {
+    state.courseId = selected.value.courseId
+    return
+  }
   if (list.length && !list.some(r => r.id === selectedId.value)) select(list[0].id)
   else if (!list.length && data.loaded) { selectedId.value = ''; selected.value = null; result.value = null; generation++; clearTimeout(pollTimer) }
 }, { immediate: true })
@@ -221,7 +227,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <button v-if="error && !selected && selectedId" class="ghost" :disabled="detailLoading" @click="refreshDetail(true)">重试读取回放</button>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
-    <ReplayImport @imported="select" />
+    <ReplayImport :editing="editing" @imported="select" />
     <div class="replay-layout">
       <ReplaySelection :records="visible" :selected-id="selectedId" :disabled="editing || busy" @select="select" />
       <article v-if="selected" class="detail replay-detail">
@@ -235,6 +241,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
           <p class="meta">v{{ result.version }} · {{ modeLabel(result.provider) }} · {{ new Date(result.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) }}（北京时间）</p>
           <p v-if="result.modalities" class="meta">此版本使用：{{ versionSources(result) }}</p>
           <form v-if="editing" @submit.prevent="saveEdit">
+            <p id="course-edit-hint" class="note" role="status">请先保存或取消编辑，再切换课程或导入回放。</p>
             <div v-for="(chapter, index) in draft" :key="index" class="edit-chapter"><label>章节 {{ index + 1 }} 标题<input v-model="chapter.title" required maxlength="160" /></label><label>知识点摘要<textarea v-model="chapter.summary" rows="5" required maxlength="5000" /></label><p class="meta">保留此章节原有字幕引用，请确保修改内容仍有原文依据。</p></div>
             <div class="actions"><button class="primary" :disabled="busy">保存为新版本</button><button type="button" class="ghost" :disabled="busy" @click="editing = false">取消编辑</button></div>
           </form>
