@@ -22,7 +22,7 @@
 | 调用 | 提供本机 `/api`，校验会话，分开授权管理和课程接口。接受导入和生成请求。检查结果能否交给前端。把勾选和确认写入学生状态 | 把终端日志当接口返回、替用户确认、代交教学网、在浏览器里保存模型密钥 | `server/app.py`；账号、会话和连接码在 `server/auth.py` |
 | 前端 | 渲染接口返回的数据。把导入、生成、勾选和确认发给 `/api` | 写提示词、直接请求模型 | 正式页面是 `src/views/` 中的看板、资料、回放和设置。作业、备考、演示页和 `/test/hello` 不在导航和路由中 |
 
-材料、生成结果和学生状态放在同一个 SQLite：`.local-data/courses.sqlite3`。资料和截止在 `records`、`history`，截止勾选在 `student_state`，课件和附件的文件名、页码在 `material_files`。文件字节在数据库旁边的 `materials` 目录，资料页不展示这个位置。回放原文、画面、摘要版本、生成任务、学习任务分别在 `replays`、`replay_frames`、`replay_versions`、`replay_jobs`、`learning_tasks`。这样沿用现有库，不必拆成三个目录。重新生成只追加摘要版本，不改确认和勾选。没有出处的摘要，调用层不采纳。账号和会话在 `users`、`sessions`，密码只存 scrypt 哈希；课程数据尚未按学生账号区分。管理操作记录在 `account_events`，临时密码到期时间在 `temporary_passwords`。
+材料、生成结果和学生状态放在同一个 SQLite：`.local-data/courses.sqlite3`。资料和截止在 `records`、`history`，截止勾选在 `student_state`，课件和附件的文件名、页码在 `material_files`。文件字节在数据库旁边的 `materials` 目录（或该账号自己设置的目录）下按账号 ID 分目录存放，资料页不展示这个位置。回放原文、画面、摘要版本、生成任务、学习任务分别在 `replays`、`replay_frames`、`replay_versions`、`replay_jobs`、`learning_tasks`。这样沿用现有库，不必拆成三个目录。重新生成只追加摘要版本，不改确认和勾选。没有出处的摘要，调用层不采纳。账号和会话在 `users`、`sessions`，密码只存 scrypt 哈希。业务表（含 `material_files`）都带 `user_id`，查询和写入只限当前登录学生，两位学生用同一个课程编号或导入同一份字幕时各存一份。没有 `user_id` 的旧版单用户表改名为 `legacy_*` 保留，不迁移。管理操作记录在 `account_events`，临时密码到期时间在 `temporary_passwords`。管理员删除账号时选择保留或一并删除该学生的数据；保留的数据记在 `orphaned_accounts`，之后可在管理页清除。正式数据按账号存放在服务端的这个库里；多人共用时用 `KEJI_DB_PATH` 或 `--db` 指到服务端固定位置，不要把各自开发机上的 `.local-data` 当作正式库。
 
 作业草稿生成、备考大纲生成还没有服务端模块。基于资料目录的问答也还没有单独接口；若要做，同样由调用层读取已入库材料并校验引用。
 

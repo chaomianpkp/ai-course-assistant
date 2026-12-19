@@ -19,3 +19,9 @@ def login(base, email=EMAIL, password=PASSWORD):
             if error.code != 409:
                 raise
     raise AssertionError('登录失败')
+
+
+def current_user(base, session):
+    """Return the id of the signed-in student behind a session cookie header."""
+    with urlopen(Request(base + '/api/auth/me', headers=session), timeout=5) as response:
+        return json.load(response)['user']['id']

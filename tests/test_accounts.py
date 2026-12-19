@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from server.app import handler_for
 from server.auth import Accounts, AuthError, hash_password, verify_password
 from server.domain import ValidationError
-from server.repository import CourseRepository
+from server.repository import ACCOUNT_TABLES, CourseRepository
 from support import PASSWORD, login
 
 SOURCE = {'title': '课程作业页', 'url': 'https://course.pku.edu.cn/coursework', 'locator': '第二次作业'}
@@ -265,6 +265,133 @@ class AuthApiTests(unittest.TestCase):
         self.assertEqual(len(self.call('/api/replays', headers=session)[1]['replays']), 1)
         self.assertEqual(self.call(f'/api/replays/{created["id"]}/captions', captions, 'POST', session)[0], 201)
         self.assertEqual(len(self.call('/api/replays', headers=session)[1]['replays']), 3)
+
+    def test_two_accounts_cannot_see_or_change_each_others_courses(self):
+        alice, bob = login(self.base), login(self.base, email='other@example.edu')
+        self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', alice)[0], 200)
+        replay = {'courseId': 'se', 'title': '甲的回放', 'filename': 'a.srt',
+                  'content': '1\n00:00:00,000 --> 00:00:01,000\n甲的字幕\n'}
+        status, created, _ = self.call('/api/replays', replay, 'POST', alice)
+        self.assertEqual(status, 201)
+        deadline = self.call('/api/catalog', headers=alice)[1]['deadlines'][0]['id']
+        self.assertEqual(self.call(f'/api/deadlines/{deadline}', {'done': True}, 'PATCH', alice)[0], 200)
+        class Summarizer:
+            label = '测试模型'
+            def summarize(self, replay):
+                return {'chapters': [{'title': '甲', 'summary': '甲的字幕', 'cueIds': [replay['cues'][0]['id']]}]}
+        self.http.RequestHandlerClass.replay_service.configure_ai(Summarizer())
+        status, job, _ = self.call(f'/api/replays/{created["id"]}/jobs', {'provider': 'ai'}, 'POST', alice)
+        self.assertEqual(status, 202)
+        empty = self.call('/api/catalog', headers=bob)[1]
+        self.assertEqual({key: value for key, value in empty.items() if isinstance(value, list)},
+                         {key: [] for key in empty})
+        self.assertEqual(self.call('/api/replays', headers=bob)[1]['replays'], [])
+        denied = [(f'/api/replays/{created["id"]}', None, 'GET'), (f'/api/jobs/{job["id"]}', None, 'GET'),
+                  (f'/api/deadlines/{deadline}', {'done': False}, 'PATCH'),
+                  (f'/api/replays/{created["id"]}/captions', {'filename': 'b.srt', 'content': '1\n00:00:00,000 --> 00:00:01,000\n乙\n'}, 'POST'),
+                  (f'/api/replays/{created["id"]}/jobs', {'provider': 'ai'}, 'POST'),
+                  (f'/api/replays/{created["id"]}/tasks', {'confirmed': True, 'version': 1, 'chapterIds': ['p1']}, 'POST')]
+        for path, body, method in denied:
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, body, method, bob)[0], 404)
+        self.assertEqual(self.call(f'/api/records/{deadline}/history', headers=bob)[1], {'versions': []})
+        # 乙导入同一门课和同一份字幕：编号相同，各存一份，甲的勾选不变。
+        self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', bob)[0], 200)
+        status, his, _ = self.call('/api/replays', replay, 'POST', bob)
+        self.assertEqual((status, his['id']), (201, created['id']))
+        self.assertEqual(self.call(f'/api/deadlines/{deadline}', {'done': False}, 'PATCH', bob)[0], 200)
+        mine, theirs = self.call('/api/catalog', headers=alice)[1], self.call('/api/catalog', headers=bob)[1]
+        self.assertEqual((len(mine['courses']), len(mine['replays']), mine['deadlines'][0]['done']), (1, 1, True))
+        self.assertEqual((len(theirs['courses']), len(theirs['replays']), theirs['deadlines'][0]['done']), (1, 1, False))
+
+    def test_admin_delete_keeps_or_deletes_data_and_orphans_can_be_purged(self):
+        import time
+        from server.app import ROOT
+        from server.material_files import MaterialStore
+        admin = self.admin_session()
+
+        class Summarizer:
+            label = '测试模型'
+            def summarize(self, replay):
+                return {'chapters': [{'title': '一句', 'summary': '一句', 'cueIds': [replay['cues'][0]['id']]}]}
+        self.http.RequestHandlerClass.replay_service.configure_ai(Summarizer())
+        replay = {'courseId': 'se', 'title': '回放', 'filename': 'a.srt',
+                  'content': '1\n00:00:00,000 --> 00:00:01,000\n一句\n'}
+        file_body = {'filename': '第1讲.txt', 'contentBase64': base64.b64encode('课件'.encode()).decode()}
+
+        def seed(session):
+            self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', session)[0], 200)
+            material = self.call('/api/catalog', headers=session)[1]['materials'][0]
+            self.assertEqual(self.call(f"/api/records/{material['id']}/files", file_body, 'POST', session)[0], 201)
+            # 第二个文件存在另一个资料目录：删除账号数据时两个目录里的文件都要清掉。
+            self.assertEqual(self.call('/api/materials/storage', {'directory': str(Path(self.temp.name) / 'slides')},
+                                       'POST', session)[0], 200)
+            second = {'filename': '第2讲.txt', 'contentBase64': base64.b64encode('课件二'.encode()).decode()}
+            self.assertEqual(self.call(f"/api/records/{material['id']}/files", second, 'POST', session)[0], 201)
+            rid = self.call('/api/replays', replay, 'POST', session)[1]['id']
+            status, job, _ = self.call(f'/api/replays/{rid}/jobs', {'provider': 'ai'}, 'POST', session)
+            self.assertEqual(status, 202)
+            for _ in range(500):
+                _, body, _ = self.call(f"/api/jobs/{job['id']}", headers=session)
+                if body['status'] not in ('queued', 'running'):
+                    break
+                time.sleep(0.01)
+            self.assertEqual(body['status'], 'succeeded')
+            chapter = self.call(f'/api/replays/{rid}', headers=session)[1]['result']['chapters'][0]
+            self.assertEqual(self.call(f'/api/replays/{rid}/tasks',
+                                       {'confirmed': True, 'version': 1, 'chapterIds': [chapter['id']]}, 'POST', session)[0], 200)
+
+        student = login(self.base)
+        other = login(self.base, email='other@example.edu')
+        keeper = login(self.base, email='keep@example.edu')
+        for session in (student, other, keeper):
+            seed(session)
+        user = self.call('/api/auth/me', headers=student)[1]['user']
+        other_user = self.call('/api/auth/me', headers=other)[1]['user']
+        keeper_user = self.call('/api/auth/me', headers=keeper)[1]['user']
+        store = MaterialStore(self.repo.path, ROOT)
+        files = {name: [root / relative for root, relative in store.paths_of(uid)]
+                 for name, uid in (('student', user['id']), ('other', other_user['id']), ('keeper', keeper_user['id']))}
+        self.assertEqual({name: len(paths) for name, paths in files.items()}, {'student': 2, 'other': 2, 'keeper': 2})
+        self.assertEqual({name: len({path.parent.parent.parent.parent for path in paths}) for name, paths in files.items()},
+                         {'student': 2, 'other': 2, 'keeper': 2})
+        self.assertTrue(all(path.is_file() for paths in files.values() for path in paths))
+        path = '/api/admin/users/' + user['id']
+        self.assertEqual(self.call(path + '/delete', {'currentEmail': user['email'], 'data': 'maybe'}, 'POST', admin)[0], 400)
+        self.assertEqual(self.call('/api/auth/me', headers=student)[0], 200)
+        self.assertEqual(self.call('/api/admin/orphans', headers=student)[0], 403)
+        # 保留：账号删除，数据成为无主数据，文件仍在。
+        self.assertEqual(self.call(path + '/delete', {'currentEmail': user['email'], 'data': 'keep'}, 'POST', admin)[0], 200)
+        self.assertEqual(self.call('/api/auth/me', headers=student)[0], 401)
+        orphans = self.call('/api/admin/orphans', headers=admin)[1]['orphans']
+        self.assertEqual(len(orphans), 1)
+        self.assertEqual((orphans[0]['userId'], orphans[0]['email'], orphans[0]['deletedBy']),
+                         (user['id'], user['email'], self.owner['id']))
+        self.assertEqual(orphans[0]['data'], {'courses': 1, 'records': 2, 'replays': 1, 'tasks': 1, 'files': 2, 'bytes': 15})
+        self.assertTrue(all(path.is_file() for path in files['student']))
+        # 一并删除：不留无主数据，文件也删除。
+        self.assertEqual(self.call('/api/admin/users/' + other_user['id'] + '/delete',
+                                   {'currentEmail': other_user['email'], 'data': 'delete'}, 'POST', admin)[0], 200)
+        self.assertEqual([item['userId'] for item in self.call('/api/admin/orphans', headers=admin)[1]['orphans']], [user['id']])
+        self.assertFalse(any(path.exists() for path in files['other']))
+        self.assertFalse(MaterialStore(self.repo.path, ROOT).status(other_user['id'])['custom'])
+        # 清除无主数据。
+        self.assertEqual(self.call(f"/api/admin/orphans/{user['id']}/delete", {}, 'POST', admin)[0], 200)
+        self.assertEqual(self.call('/api/admin/orphans', headers=admin)[1]['orphans'], [])
+        self.assertEqual(self.call(f"/api/admin/orphans/{user['id']}/delete", {}, 'POST', admin)[0], 404)
+        self.assertFalse(any(path.exists() for path in files['student']))
+        self.assertFalse(MaterialStore(self.repo.path, ROOT).status(user['id'])['custom'])
+        # 第三个学生的数据和文件不受影响。
+        self.assertTrue(all(path.is_file() for path in files['keeper']))
+        catalog = self.call('/api/catalog', headers=keeper)[1]
+        self.assertEqual((len(catalog['courses']), len(catalog['materials']), len(catalog['replays']), len(catalog['tasks'])),
+                         (1, 1, 1, 1))
+        with closing(self.repo.connect()) as db:
+            for table in ACCOUNT_TABLES:
+                self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table} WHERE user_id IN (?,?)',
+                                            (user['id'], other_user['id'])).fetchone()[0], 0)
+            events = [row['action'] for row in db.execute('SELECT * FROM account_events ORDER BY rowid')]
+        self.assertEqual(events, ['delete', 'delete-data', 'purge'])
 
     def test_wrong_password_is_explicit_and_throttled_without_leaking(self):
         self.call('/api/auth/register', {'email': 'student@example.edu', 'password': PASSWORD}, 'POST')
