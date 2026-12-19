@@ -60,9 +60,7 @@ const sourceSummary = chapter => {
 </script>
 <template>
   <main class="page">
-    <p class="kicker">课程看板</p>
-    <h1>先看接下来要完成什么</h1>
-    <p class="lead">截止和学习任务都在这一页。还没有内容时，去资料收集导入通知、作业和课件；整理完一节回放并确认要点后，学习任务会出现在这里，做完可以勾掉。</p>
+    <h1>课程看板</h1>
     <div class="stats"><article><strong>{{ data.courses.length }}</strong><span>已导入课程</span></article><article><strong>{{ materials.length }}</strong><span>当前课程资料</span></article><article><strong>{{ pending + pendingTasks }}</strong><span>待办作业与学习任务</span></article></div>
     <div class="actions"><button class="primary" @click="push('/materials')">添加或查找资料</button><button class="ghost" @click="push('/replay')">整理课程回放</button><button class="ghost" :disabled="data.loading" @click="load">刷新课程数据</button></div>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>

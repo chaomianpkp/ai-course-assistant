@@ -37,7 +37,7 @@ try {
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
   const loginHeading = page.getByRole('heading', { name: '登录课迹' })
-  const dashboard = page.getByRole('heading', { name: '先看接下来要完成什么' })
+  const dashboard = page.getByRole('heading', { name: '课程看板' })
   const signIn = async () => {
     await page.getByLabel('邮箱').fill(email)
     await page.getByLabel('密码').fill(password)
@@ -91,7 +91,7 @@ try {
     const second = await context.newPage()
     second.on('pageerror', error => errors.push(error.message))
     await second.goto(`${base}/`)
-    await second.getByRole('heading', { name: '先看接下来要完成什么' }).waitFor()
+    await second.getByRole('heading', { name: '课程看板' }).waitFor()
     await page.getByRole('button', { name: '退出登录' }).click()
     await loginHeading.waitFor()
     await second.getByRole('heading', { name: '登录课迹' }).waitFor()

@@ -45,16 +45,13 @@ async function showHistory(id) {
 
 <template>
   <main class="page">
-    <p class="kicker">资料收集</p>
-    <h1>先把这门课的材料收进来</h1>
-    <p class="lead">课件和附件会列在对应的课程资料下面。回放整理还不能用这些文件和视频一起生成知识点。</p>
-    <div class="actions"><button class="primary" type="button" @click="push('/')">去看板</button><button class="ghost" type="button" @click="push('/replay')">去整理回放</button></div>
-    <section v-if="replaySources.length" aria-label="课程字幕资料"><div class="section-title"><h2>课程字幕资料</h2><button class="ghost" @click="push('/replay')">导入回放字幕</button></div><div class="stack"><article v-for="item in replaySources" :key="item.id" class="material"><span class="badge pine">{{ courseName(item.courseId) }}</span><h3>{{ item.title }}</h3><p class="meta">{{ item.filename }} · {{ item.cueCount }} 段原文 · {{ item.latestVersion ? '已保存摘要' : '待整理' }}</p><button class="cite" @click="push(`/replay?id=${item.id}`)">查看字幕、摘要与来源 →</button></article></div></section>
+    <h1>课程资料</h1>
+    <section v-if="replaySources.length" aria-label="课程字幕资料"><div class="section-title"><h2>课程字幕资料</h2><button class="ghost" @click="push('/replay')">导入视频</button></div><div class="stack"><article v-for="item in replaySources" :key="item.id" class="material"><span class="badge pine">{{ courseName(item.courseId) }}</span><h3>{{ item.title }}</h3><p class="meta">{{ item.cueCount }} 段原文 · {{ item.latestVersion ? '已保存摘要' : '待整理' }}</p><button class="cite" @click="push(`/replay?id=${item.id}`)">查看字幕、摘要与来源 →</button></article></div></section>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <section class="detail import-box" aria-label="教学网导入">
       <h2>从北大教学网导入</h2>
-      <p>确认导入时，在当前课程页把课件和附件下载到对应资料下。Cookie 留在浏览器里。</p>
+      <p>在教学网打开课程，用导入助手采集。确认后，课件和附件会保存到本机。</p>
       <div class="actions"><a class="ghost" href="https://course.pku.edu.cn/" target="_blank" rel="noopener noreferrer">打开教学网 ↗</a><button class="primary" @click="copyConnection">复制导入连接码</button><button class="ghost" :disabled="data.loading" @click="load">刷新导入结果</button></div>
       <details><summary>首次安装导入助手</summary><p>在Chrome扩展管理页开启开发者模式，选择“加载已解压的扩展程序”，选项目中的 browser-extension 文件夹。只需安装一次；每次采集均由你点击触发。</p><p>连接码只用于本机课迹，重启服务后失效。助手不读取Cookie、成绩或已提交作业正文。</p></details>
       <article v-for="sync in syncs" :key="sync.courseId" class="sync-summary">
@@ -65,7 +62,7 @@ async function showHistory(id) {
       </article>
       <p v-if="!syncs.length" class="meta">尚无本课程的教学网采集记录。</p>
     </section>
-    <div class="section-title"><h2>课程资料</h2><span>{{ visible.length }} 条</span></div>
+    <div class="section-title"><h2>资料列表</h2><span>{{ visible.length }} 条</span></div>
     <div class="filters">
       <input v-model="keyword" class="search" type="search" aria-label="搜索资料" placeholder="搜索标题、正文或来源" />
       <select v-model="category" aria-label="按资料类型筛选"><option value="all">全部类型</option><option v-for="kind in categories" :key="kind">{{ kind }}</option></select>

@@ -54,14 +54,12 @@ onMounted(reload)
 
 <template>
   <main class="page ai-settings-page">
-    <p class="kicker">课迹 · 模型连接</p>
     <h1>AI 服务设置</h1>
-    <p class="lead">连接模型，用字幕、视频画面或两者生成带引用的知识点。语音转字幕在本机运行。</p>
     <p><a class="cite" href="/guide/replay" @click.prevent="push('/guide/replay')">多模态使用教程与有声示例 →</a></p>
     <div class="ai-status note" role="status">
       <strong>{{ settings?.enabled ? 'AI 已配置' : '尚未配置模型' }}</strong>
       <span>配置来源：{{ sourceLabel }}</span>
-      <span v-if="settings?.enabled">{{ settings.model }} · 保存配置不代表已通过连接测试</span>
+      <span v-if="settings?.enabled">{{ settings.model }} · 连接状态以测试结果为准</span>
     </div>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <p v-if="message" class="note" role="status">{{ message }}</p>
@@ -74,7 +72,7 @@ onMounted(reload)
             <label>API 地址
               <input v-model="form.baseUrl" type="url" required maxlength="2000" placeholder="https://api.example.com/v1" spellcheck="false" aria-describedby="api-url-help" />
             </label>
-            <p id="api-url-help" class="meta">填写服务商提供的 Base URL，也接受以 /chat/completions 结尾的完整地址。这里不是聊天网站的首页。</p>
+            <p id="api-url-help" class="meta">填写服务商的 Base URL 或完整对话接口地址。</p>
             <p v-if="endpoint" class="meta api-endpoint">请求地址：{{ endpoint }}</p>
             <label>API Key
               <input v-model="form.apiKey" type="password" maxlength="4096" autocomplete="new-password" :placeholder="settings?.hasApiKey ? '已保存密钥；同一地址留空则继续使用' : '粘贴服务商签发的 API Key'" aria-describedby="api-key-help" />
@@ -85,19 +83,19 @@ onMounted(reload)
               <datalist id="ai-model-list"><option v-for="model in models" :key="model" :value="model" /></datalist>
             </label>
             <button class="ghost models-button" type="button" @click="run('models')">{{ busy === 'models' ? '正在读取…' : '读取模型列表（可选）' }}</button>
-            <p class="meta">服务不支持列表接口时可直接输入。列表中出现某个模型，不代表它支持本应用的摘要格式。</p>
+            <p class="meta">也可直接输入模型 ID，测试后再保存。</p>
             <div class="ai-options">
               <label>生成超时（秒）<input v-model.number="form.timeout" type="number" required min="5" max="300" step="1" /></label>
               <label class="checkbox-label"><input v-model="form.jsonMode" type="checkbox" />请求 JSON 模式</label>
             </div>
-            <p class="meta">默认开启 JSON 模式；服务明确不支持 response_format 时可关闭。关闭后仍会校验输出结构与引用。</p>
+            <p class="meta">服务不支持 JSON 模式时可取消勾选。</p>
             <div class="actions">
               <button type="button" class="ghost" @click="run('test')">{{ busy === 'test' ? '正在验证摘要…' : '测试连接与摘要' }}</button>
               <button type="submit" class="primary">{{ busy === 'save' ? '正在保存…' : '保存并启用' }}</button>
             </div>
           </fieldset>
         </form>
-        <p class="meta">测试只发送两句合成字幕，最长等待 20 秒，可能消耗少量服务额度；测试通过后仍需点击保存。</p>
+        <p class="meta">测试发送两句示例字幕，可能消耗少量额度。测试通过后请保存。</p>
         <p v-if="changed" class="note">表单有未保存内容。离开页面不会应用这些修改。</p>
         <div v-if="test" class="ai-test-result" role="status">
           <h3>连接测试通过</h3>
@@ -108,7 +106,7 @@ onMounted(reload)
           <p v-for="citation in test.sample.citations" :key="citation.id" class="meta">测试原文：{{ citation.text }}</p>
         </div>
         <div class="ai-storage">
-          <p class="meta">保存后，地址、模型和密钥保存在本机服务的 .local-data/ai-config.json（未加密），不会写入浏览器存储、摘要导出或发布包。共享电脑建议使用后端环境变量。</p>
+          <p class="meta">密钥以明文保存在本机。共享电脑请使用服务端环境变量。</p>
           <div class="actions">
             <button class="ghost" :disabled="!!busy" @click="reload">重新载入设置</button>
             <button v-if="settings?.enabled || settings?.source === 'invalid'" class="ghost" :disabled="!!busy" @click="run('disable')">停用 AI 并清除本机配置</button>
@@ -119,13 +117,11 @@ onMounted(reload)
       </section>
 
       <aside class="card ai-help" aria-label="AI 使用教程">
-        <h2>从连接到学习任务</h2>
+        <h2>快速开始</h2>
         <ol>
-          <li><strong>准备连接信息</strong><p>在模型服务控制台获取 API 地址、API Key 和模型 ID。整理视频画面时选择支持多图输入的模型。</p></li>
-          <li><strong>填写、测试、保存</strong><p>左侧输入信息，点击“测试连接与摘要”。看到摘要与测试原文后，点击“保存并启用”。</p></li>
-          <li><strong>准备字幕和画面</strong><p>在回放整理中勾「字幕」，可导入 SRT/VTT，或把「字幕来源」切换为「从视频声音生成字幕」。同时勾「视频画面」可选择时段、间隔与张数。</p></li>
-          <li><strong>选择整理方式</strong><p>在已导入的回放中选「AI 字幕整理」「AI 视频画面整理」或「AI 画面与字幕联合整理」，再点「生成摘要」。旧回放可通过「为这条回放添加字幕」补上语音内容。</p></li>
-          <li><strong>核对并确认</strong><p>点击时间引用核对原文，必要时编辑为新版本。在知识点旁边确认成学习任务，之后可在看板勾选。</p></li>
+          <li>填写服务地址、密钥和模型 ID。</li>
+          <li>测试连接，核对示例摘要后保存。</li>
+          <li>导入视频，生成摘要并核对引用，再将知识点加入学习任务。</li>
         </ol>
         <button type="button" class="primary" @click="push('/replay')">前往回放整理 →</button>
         <details>
@@ -140,9 +136,8 @@ onMounted(reload)
           <p>“引用无效”表示模型没有按要求引用实际字幕 ID；本次结果不会保存，也不会改用本地结果冒充 AI。</p>
         </details>
         <details>
-          <summary>本阶段支持哪些 AI 功能？</summary>
-          <p>可以合并回放、选择整理来源。每段视频的取样上限可设为 1 至 24 张，默认 12 张。引用画面的知识点会显示原图和时间。</p>
-          <p>完整运行包内置本机语音识别，转写无需 API Key。整理知识点必须先配置模型。作业辅导和备考保留为原型。</p>
+          <summary>转写字幕需要模型密钥吗？</summary>
+          <p>语音转写在本机完成，无需密钥。生成摘要需要配置模型，整理旧回放中的画面还需要模型支持多图输入。</p>
         </details>
       </aside>
     </div>
