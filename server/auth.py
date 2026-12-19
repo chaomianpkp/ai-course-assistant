@@ -1,6 +1,7 @@
 """Student accounts and sessions in the existing SQLite file. Only scrypt password hashes are stored."""
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -75,7 +76,19 @@ class Accounts:
                     id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS temporary_passwords (
+                    user_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS account_events (
+                    actor_id TEXT NOT NULL, target_id TEXT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL);
             ''')
+            # Only a previously verified account may be promoted. Never trust a registration email alone.
+            admin = db.execute('SELECT id FROM users WHERE id=? AND email=? AND id NOT IN '
+                               '(SELECT user_id FROM temporary_passwords)',
+                               (os.getenv('KEJI_ADMIN_ID', '').strip(),
+                                os.getenv('KEJI_ADMIN_EMAIL', '').strip().lower())).fetchone()
+            self.admin_id = admin['id'] if admin else None
+            if admin:
+                db.execute('DELETE FROM sessions WHERE user_id=?', (self.admin_id,))
         self.lock = threading.Lock()
         self.failures, self.connector_keys = {}, {}
         # Verifying against a throwaway hash keeps unknown and known emails equally slow.
@@ -100,20 +113,51 @@ class Accounts:
         if self._throttled(email):
             raise AuthError(429, '登录尝试过多，请十分钟后再试')
         with closing(self.repository.connect()) as db:
-            row = db.execute('SELECT id, email, password_hash FROM users WHERE email=?', (email,)).fetchone()
+            row = db.execute('SELECT id, email, password_hash, expires_at FROM users '
+                             'LEFT JOIN temporary_passwords ON user_id=id WHERE email=?', (email,)).fetchone()
         if not verify_password(password, row['password_hash'] if row else self.dummy):
             self._record_failure(email)
             raise AuthError(401, '邮箱或密码不正确')
+        replacement = None
+        if row['expires_at'] is not None:
+            if row['expires_at'] <= time.time():
+                raise AuthError(401, '临时密码已过期，请联系管理员')
+            if 'newPassword' not in body:
+                raise AuthError(428, '请先设置新密码')
+            new_password = password_of({'password': body['newPassword']})
+            if new_password == password:
+                raise ValidationError('新密码不能与临时密码相同')
+            replacement = hash_password(new_password)
+        with closing(self.repository.connect()) as db, db:
+            # A concurrent reset, rename or deletion must not resurrect the old session.
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM users WHERE id=? AND email=? AND password_hash=?',
+                              (row['id'], email, row['password_hash'])).fetchone():
+                raise AuthError(401, '账号已变更，请重新登录')
+            if replacement:
+                db.execute('UPDATE users SET password_hash=? WHERE id=?', (replacement, row['id']))
+                db.execute('DELETE FROM temporary_passwords WHERE user_id=?', (row['id'],))
+            token = self._issue_session(db, row['id'], SESSION_SECONDS)
         with self.lock:
             self.failures.pop(email, None)
-        return {'id': row['id'], 'email': row['email']}, self.create_session(row['id'])
+        return self._identity(row), token
+
+    def _identity(self, row):
+        user = {'id': row['id'], 'email': row['email']}
+        if row['id'] == self.admin_id:
+            user['isAdmin'] = True
+        return user
 
     def create_session(self, user_id, seconds=SESSION_SECONDS):
-        token, now = secrets.token_urlsafe(32), time.time()
         with closing(self.repository.connect()) as db, db:
-            db.execute('DELETE FROM sessions WHERE expires_at <= ?', (int(now),))
-            db.execute('INSERT INTO sessions VALUES (?,?,?,?)', (digest_token(token), user_id,
-                       datetime.now(timezone.utc).isoformat(timespec='seconds'), int(now + seconds)))
+            return self._issue_session(db, user_id, seconds)
+
+    @staticmethod
+    def _issue_session(db, user_id, seconds):
+        token, now = secrets.token_urlsafe(32), time.time()
+        db.execute('DELETE FROM sessions WHERE expires_at <= ?', (int(now),))
+        db.execute('INSERT INTO sessions VALUES (?,?,?,?)', (digest_token(token), user_id,
+                   datetime.now(timezone.utc).isoformat(timespec='seconds'), int(now + seconds)))
         return token
 
     def user_for_token(self, token):
@@ -125,7 +169,7 @@ class Accounts:
             if row and row['expires_at'] <= time.time():
                 db.execute('DELETE FROM sessions WHERE token_hash=?', (digest_token(token),))
                 row = None
-        return {'id': row['id'], 'email': row['email']} if row else None
+        return self._identity(row) if row else None
 
     def logout(self, token):
         user = self.user_for_token(token)
@@ -135,8 +179,60 @@ class Accounts:
             self.drop_connector_keys(user['id'])
         return user
 
-    def connector_key(self, user_id):
+    def students(self):
+        with closing(self.repository.connect()) as db:
+            rows = db.execute('SELECT id, email, created_at AS createdAt FROM users '
+                              'WHERE id != ? ORDER BY created_at DESC, email', (self.admin_id,))
+            return [dict(row) for row in rows]
+
+    def manage_student(self, target, action, body):
+        if target == self.admin_id:
+            raise AuthError(403, '不能修改管理员账号')
+        if not isinstance(body, dict):
+            raise ValidationError('请提交账号信息')
+        if action == 'reset':
+            temporary = hash_password(password_of(body))
+        elif action == 'email':
+            new_email = email_of(body)
+        elif action != 'delete':
+            raise AuthError(404, '操作不存在')
+        with closing(self.repository.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT email FROM users WHERE id=?', (target,)).fetchone()
+            if not row:
+                raise AuthError(404, '学生账号不存在')
+            if row['email'] != body.get('currentEmail'):
+                raise AuthError(409, '邮箱不匹配，请刷新列表后重试')
+            if action == 'email':
+                if new_email == row['email']:
+                    raise ValidationError('请输入不同的邮箱')
+                try:
+                    db.execute('UPDATE users SET email=? WHERE id=?', (new_email, target))
+                except sqlite3.IntegrityError:
+                    raise AuthError(409, '该邮箱已被使用') from None
+            elif action == 'reset':
+                db.execute('UPDATE users SET password_hash=? WHERE id=?', (temporary, target))
+                db.execute('INSERT OR REPLACE INTO temporary_passwords VALUES (?,?)',
+                           (target, int(time.time()) + 1800))
+            else:
+                db.execute('DELETE FROM temporary_passwords WHERE user_id=?', (target,))
+                db.execute('DELETE FROM users WHERE id=?', (target,))
+            db.execute('DELETE FROM sessions WHERE user_id=?', (target,))
+            db.execute('INSERT INTO account_events VALUES (?,?,?,?)',
+                       (self.admin_id, target, action, datetime.now(timezone.utc).isoformat(timespec='seconds')))
+        self.drop_connector_keys(target)
         with self.lock:
+            self.failures.pop(row['email'], None)
+            if action == 'email':
+                self.failures.pop(new_email, None)
+
+    def connector_key(self, token):
+        with self.lock:
+            # Recheck under the same lock used to revoke keys on reset and logout.
+            user = self.user_for_token(token)
+            if not user or user.get('isAdmin'):
+                raise AuthError(401, '请先登录')
+            user_id = user['id']
             for key, owner in self.connector_keys.items():
                 if owner == user_id:
                     return key

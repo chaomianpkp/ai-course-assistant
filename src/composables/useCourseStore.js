@@ -47,7 +47,7 @@ async function load() {
   data.error = ''
   try {
     data.user = (await request('/api/auth/me')).user
-    Object.assign(data, await request('/api/catalog'), { loaded: true })
+    if (!data.user.isAdmin) Object.assign(data, await request('/api/catalog'), { loaded: true })
   } catch (error) {
     if (error.status !== 401) data.error = error.message
   } finally {
@@ -56,9 +56,9 @@ async function load() {
   }
 }
 
-async function login(email, password) {
+async function login(email, password, newPassword) {
   data.error = ''
-  await request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
+  await request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password, newPassword }) })
   await load()
 }
 

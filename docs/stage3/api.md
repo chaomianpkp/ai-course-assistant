@@ -30,7 +30,7 @@ sequenceDiagram
 
 ## 接口
 
-除健康检查、注册和登录外，所有接口都要求已登录学生，未登录返回 401。所有写接口要求 JSON、合法本机 Host 与 Origin（命令行客户端无 Origin 时仍允许本机操作）；教学网扩展原接口额外需要临时连接码。AI 配置从本机设置页面提交到后端，前端不直接请求模型服务，也不持久化密钥。
+除健康检查、注册和登录外，所有接口都要求登录，未登录返回 401。所有写接口要求 JSON、合法本机 Host 与 Origin（命令行客户端无 Origin 时仍允许本机操作）；教学网扩展原接口额外需要临时连接码。AI 配置从本机设置页面提交到后端，前端不直接请求模型服务，也不持久化密钥。
 
 |方法|路径|请求与结果|
 |---|---|---|
@@ -90,9 +90,24 @@ sequenceDiagram
 |POST|`/api/auth/logout`|删除当前会话并清除 Cookie，返回 200 `{ok:true}`；未登录时同样返回 200|
 |GET|`/api/auth/me`|当前学生 `{user:{id,email}}`；未登录返回 401 `请先登录`|
 
-`GET /api/health`、注册和登录之外的所有 `/api` 接口都要求有效会话，未登录返回 401 `请先登录`，写请求的请求体不会被读取。教学网扩展不携带 Cookie：连接码 `GET /api/connector` 只发给已登录学生，每个账号一个，退出登录即失效；`POST /api/blackboard/imports` 仍凭 `X-Keji-Key` 写入。写接口继续校验 Host 与 Origin，Cookie 会话因此不会被跨站请求利用。
+`GET /api/health`、注册和登录之外的所有 `/api` 接口都要求有效会话，未登录返回 401 `请先登录`，鉴权未通过时不解析请求体。拒绝写入后，连接关闭前最多丢弃 64 KiB 在途数据，避免 Windows 客户端收不到错误响应。教学网扩展不携带 Cookie：连接码 `GET /api/connector` 只发给已登录学生，每个账号一个，退出登录即失效；`POST /api/blackboard/imports` 仍凭 `X-Keji-Key` 写入。写接口继续校验 Host 与 Origin，Cookie 会话因此不会被跨站请求利用。
 
-登录只决定谁能读写课程数据，本条不按账号隔离数据：所有账号看到同一份课程、资料、回放和学习任务，由「课程数据按账号保存」处理。已有单用户库不需要迁移，升级后任意账号都能看到原有数据。
+学生账号仍共享课程、资料、回放和学习任务。管理员会话不能读写课程、查看模型设置或获取教学网连接码。
+
+### 管理员
+
+按 [运行说明](../../README.md#管理员配置) 指定一个已有账号。登录和 `GET /api/auth/me` 仅对管理员在 `user` 内额外返回 `isAdmin: true`。管理接口未登录返回 401，学生返回 403。仅支持以下方法，写入使用 JSON，成功返回 200 `{ok:true}`。
+
+| 方法 | 路径 | 字段与行为 |
+| --- | --- | --- |
+| GET | `/api/admin/users` | 返回 `{users:[{id,email,createdAt}]}`，仅列出学生，注册时间为 UTC ISO 8601 |
+| POST | `/api/admin/users/{id}/email` | `currentEmail`、新 `email`，重复返回 409 |
+| POST | `/api/admin/users/{id}/reset` | `currentEmail`、`password`，临时密码只在请求中提交，有效 30 分钟 |
+| POST | `/api/admin/users/{id}/delete` | `currentEmail` 由管理员再次输入，删除账号及临时密码状态，保留共享课程 |
+
+写入时校验目标 ID 和当前邮箱。修改管理员返回 403，找不到用户返回 404，邮箱已变更返回 409，格式错误返回 400。成功后撤销该学生全部会话与连接码。SQLite 新增 `account_events` 记录操作者 ID、目标 ID、操作和时间，`temporary_passwords` 只记账号 ID 和失效时间。临时密码沿用原密码的哈希存储。
+
+用有效临时密码登录时，`POST /api/auth/login` 返回 428 且不设置会话。客户端重新提交 `email`、临时 `password` 和不同的 `newPassword`（8 至 128 位），成功后才签发会话。过期返回 401，需再次重置。
 
 ## 事务与状态
 

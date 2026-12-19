@@ -1,5 +1,7 @@
 import base64
 import json
+import secrets
+from unittest.mock import patch
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -99,7 +101,13 @@ class AuthApiTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = CourseRepository(Path(self.temp.name) / 'test.sqlite3')
-        self.http = ThreadingHTTPServer(('127.0.0.1', 0), handler_for(self.repo, Path(self.temp.name)))
+        if self._testMethodName.startswith('test_admin_'):
+            self.owner = Accounts(self.repo).register({'email': 'owner@example.edu', 'password': PASSWORD})
+            with patch.dict('os.environ', KEJI_ADMIN_EMAIL=self.owner['email'], KEJI_ADMIN_ID=self.owner['id']):
+                self.accounts = Accounts(self.repo)
+        else:
+            self.accounts = Accounts(self.repo)
+        self.http = ThreadingHTTPServer(('127.0.0.1', 0), handler_for(self.repo, Path(self.temp.name), accounts=self.accounts))
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.close)
@@ -110,6 +118,85 @@ class AuthApiTests(unittest.TestCase):
         self.http.server_close()
         self.thread.join()
         self.http.RequestHandlerClass.replay_service.close()
+
+    def admin_session(self):
+        email = 'owner@example.edu'
+        with patch.dict('os.environ', KEJI_ADMIN_EMAIL=email, KEJI_ADMIN_ID='other'):
+            self.assertIsNone(Accounts(self.repo).admin_id)
+        session = login(self.base, email)
+        self.assertTrue(self.call('/api/auth/me', headers=session)[1]['user']['isAdmin'])
+        return session
+
+    def test_admin_permissions_and_list(self):
+        admin = self.admin_session()
+        student = login(self.base)
+        path = '/api/admin/users'
+        for headers, status in [(None, 401), (student, 403)]:
+            self.assertEqual(self.call(path, headers=headers)[0], status)
+            for action in ('email', 'reset', 'delete'):
+                endpoint = path + '/' + self.owner['id'] + '/' + action
+                self.assertEqual(self.call(endpoint, {}, 'POST', headers)[0], status)
+                self.assertEqual(self.call(endpoint, {}, 'POST', admin)[0], 403)
+        for url in ('/api/catalog', '/api/connector', '/api/replays'):
+            self.assertEqual(self.call(url, headers=admin)[0], 403)
+        self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', admin)[0], 403)
+        users = self.call(path, headers=admin)[1]['users']
+        self.assertEqual(len(users), 1)
+        self.assertEqual(set(users[0]), {'id', 'email', 'createdAt'})
+
+    def test_admin_reset_invalidates_sessions_and_requires_new_password(self):
+        admin = self.admin_session()
+        sessions = [login(self.base), login(self.base)]
+        user = self.call('/api/auth/me', headers=sessions[0])[1]['user']
+        key = self.call('/api/connector', headers=sessions[0])[1]['pairingCode']
+        path = '/api/admin/users/' + user['id'] + '/reset'
+        temporary = secrets.token_hex(16)
+        status, body, _ = self.call(path, {'currentEmail': user['email'], 'password': temporary}, 'POST', admin)
+        self.assertEqual((status, body), (200, {'ok': True}))
+        self.assertIsNone(self.accounts.user_for_connector(key))
+        for session in sessions:
+            self.assertEqual(self.call('/api/auth/me', headers=session)[0], 401)
+
+        def attempt(password, **fields):
+            return self.call('/api/auth/login', {'email': user['email'], 'password': password, **fields}, 'POST')
+
+        self.assertEqual(attempt(PASSWORD)[0], 401)
+        status, body, headers = attempt(temporary)
+        self.assertEqual(status, 428)
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertNotIn(temporary, json.dumps(body))
+        self.assertEqual(attempt(temporary, newPassword=temporary)[0], 400)
+        replacement = secrets.token_hex(12)
+        self.assertEqual(attempt(temporary, newPassword=replacement)[0], 200)
+        self.assertEqual(attempt(temporary)[0], 401)
+        self.assertEqual(attempt(replacement)[0], 200)
+        self.assertEqual(self.call(path, {'currentEmail': user['email'], 'password': temporary}, 'POST', admin)[0], 200)
+        with closing(self.repo.connect()) as db, db:
+            db.execute('UPDATE temporary_passwords SET expires_at=0')
+        self.assertEqual(attempt(temporary, newPassword=replacement)[0], 401)
+
+    def test_admin_rename_and_delete_leave_course_data_intact(self):
+        admin = self.admin_session()
+        student = login(self.base)
+        self.assertEqual(self.call('/api/imports', BUNDLE, 'POST', student)[0], 200)
+        user = self.call('/api/auth/me', headers=student)[1]['user']
+        path = '/api/admin/users/' + user['id']
+        data = {'currentEmail': user['email'], 'email': self.owner['email']}
+        self.assertEqual(self.call(path + '/email', data, 'POST', admin)[0], 409)
+        self.assertEqual(self.call('/api/auth/me', headers=student)[0], 200)
+        data['email'] = 'new@example.edu'
+        self.assertEqual(self.call(path + '/email', data, 'POST', admin)[0], 200)
+        self.assertEqual(self.call('/api/auth/me', headers=student)[0], 401)
+        self.assertEqual(self.call(path + '/delete', data, 'POST', admin)[0], 409)
+        credentials = {'email': data['email'], 'password': PASSWORD}
+        self.assertEqual(self.call('/api/auth/login', credentials, 'POST')[0], 200)
+        self.assertEqual(self.call(path + '/delete', {'currentEmail': data['email']}, 'POST', admin)[0], 200)
+        self.assertEqual(self.call('/api/auth/login', credentials, 'POST')[0], 401)
+        with closing(self.repo.connect()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM courses').fetchone()[0], 1)
+            events = [tuple(row) for row in db.execute('SELECT * FROM account_events ORDER BY rowid')]
+            self.assertEqual([row[:3] for row in events],
+                             [(self.owner['id'], user['id'], action) for action in ('email', 'delete')])
 
     def call(self, path, body=None, method='GET', headers=None, raw=None):
         request = Request(self.base + path, data=raw if raw is not None else json.dumps(body).encode() if body is not None else None,
