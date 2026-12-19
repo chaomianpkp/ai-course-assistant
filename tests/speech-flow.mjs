@@ -57,7 +57,7 @@ export async function testSpeechFlow(page, base, check) {
     await page.getByRole('link', { name: '打开回放整理 →' }).click()
     await expect(page.getByRole('button', { name: '多模态使用教程' })).toHaveCount(0)
     await openForm()
-    await expect(page.getByText('只提交这节课的视频')).toBeVisible()
+    await expect(page.getByText('选择有声视频，在本机生成字幕')).toBeVisible()
     assert.equal(await form.getByLabel('字幕内容（也可粘贴）').count(), 0)
     assert.equal(await choice(form, '视频画面').count(), 0)
   })

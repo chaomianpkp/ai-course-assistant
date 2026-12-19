@@ -76,6 +76,17 @@ try {
     await page.getByLabel('按课程筛选').selectOption('stage3-demo')
     await page.getByRole('button', { name: '生成摘要', exact: true }).waitFor()
   })
+  await check('student replay hides filenames and supports keyboard disclosure', async () => {
+    assert.ok(!(await page.locator('main').innerText()).includes('replay-demo.srt'))
+    const toggle = page.locator('.replay-import > summary')
+    const initial = await toggle.evaluate(el => el.parentElement.open)
+    await toggle.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await toggle.evaluate(el => el.parentElement.open), !initial)
+    await page.keyboard.press('Space')
+    assert.equal(await toggle.evaluate(el => el.parentElement.open), initial)
+    assert.equal(await toggle.evaluate(el => getComputedStyle(el).listStyleType), 'none')
+  })
   await check('asynchronous summary and real timestamp citation', async () => {
     await page.getByRole('button', { name: '生成摘要', exact: true }).click()
     await page.getByRole('heading', { name: '章节与知识点' }).waitFor()

@@ -146,7 +146,7 @@ try {
         page.getByRole('button', { name: '前往回放整理 →' }).click(),
       ])
       assert.equal((await capabilities.json()).aiConfigured, false)
-      await page.getByRole('heading', { name: '把一节回放整理成要点' }).waitFor()
+      await page.getByRole('heading', { name: '回放整理' }).waitFor()
     } finally { releaseDetail() }
     await page.getByText('需求与验收', { exact: true }).waitFor()
     await page.unroute(detailPath)

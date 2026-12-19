@@ -221,9 +221,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
 
 <template>
   <main class="page replay-page">
-    <p class="kicker">回放整理</p>
-    <h1>把一节回放整理成要点</h1>
-    <p class="lead">展开「导入一讲视频」，由本页把声音转成字幕后保存。整理时可以选一份已经入库的课件，整份文件会发给模型。已保存的回放和知识点在下面，确认后回到看板勾选。</p>
+    <header class="page-heading"><h1>回放整理</h1><a v-if="!editing" class="cite" href="/guide/replay" @click.prevent="push('/guide/replay')">导入指南与示例 →</a></header>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <button v-if="error && !selected && selectedId" class="ghost" :disabled="detailLoading" @click="refreshDetail(true)">重试读取回放</button>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
@@ -233,7 +231,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
       <article v-if="selected" class="detail replay-detail">
         <span class="badge">{{ courseName(selected.courseId) }}</span><h2>{{ selected.title }}</h2>
         <p v-if="selected.sourceRecords" class="meta">原始回放：{{ selected.sourceRecords.map(r => r.title).join('、') }}。引用时间对应各自的原始回放。</p>
-        <p v-else class="meta">{{ selected.filename }} · {{ selected.cues.length }} 段 · {{ selected.durationFromSubtitles ? '字幕覆盖到' : '回放时长' }} {{ time(selected.duration) }}</p>
+        <p v-else class="meta">{{ selected.cues.length }} 个片段 · {{ selected.durationFromSubtitles ? '字幕覆盖到' : '回放时长' }} {{ time(selected.duration) }}</p>
         <p v-if="selected.sampling" class="meta">取样范围 {{ evidenceTime(selected.sampling.start) }} 至 {{ evidenceTime(selected.sampling.end) }} · {{ selected.sampling.mode === 'interval' ? '每 ' + selected.sampling.interval + ' 秒' : '均匀取样' }} · 上限 {{ selected.sampling.limit }} 张</p>
         <a v-if="selected.sourceUrl" :href="selected.sourceUrl" target="_blank" rel="noopener noreferrer" class="cite">打开原始回放 ↗</a>
         <section v-if="result" aria-label="回放摘要">
@@ -253,7 +251,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
               <div class="citation-buttons"><button v-for="cue in chapter.citations" :key="cue.id" class="cite" @click="focusCue(cue)">{{ originLabel(cue, selected.sourceRecords) }}{{ cue.kind === 'frame' ? evidenceTime(cue.start) + ' · 查看画面' : evidenceTime(cue.start) + '–' + evidenceTime(cue.end) + ' · 查看原文' }}</button><a v-for="page in chapter.pages || []" :key="page.id" class="cite" :href="`/api/records/${page.recordId}/files/${page.fileId}`">课件 {{ page.filename }} 第 {{ page.page }} 页</a></div>
             </article>
             <div class="actions"><button class="ghost" :disabled="busy || versionLoading || inProgress || result.version !== selected.versions[0]?.version" @click="edit">编辑摘要</button><button class="ghost" :disabled="busy || versionLoading" @click="download">导出摘要与引用</button><button class="ghost" @click="push('/')">回到看板</button></div>
-            <p v-if="selected.taskId" class="meta">已创建的任务保留确认时的摘要和来源，重新生成不会修改任务内容或完成状态。</p>
+            <p v-if="selected.taskId" class="meta">重新生成摘要不会更改已确认的任务。</p>
           </template>
         </section>
         <fieldset class="generation-sources" :disabled="busy || editing || inProgress">
@@ -278,12 +276,10 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
           <button class="ghost" :disabled="busy || editing" @click="refreshDetail()">刷新结果</button>
         </div>
         <p v-if="!modalities.length" class="meta">请至少勾选一种来源。</p>
-        <p v-else-if="!aiConfigured" class="meta">整理知识点必须先配置模型。未配置时不能开始这次整理。</p>
-        <p v-else-if="isVideo" class="meta">生成时将发送勾选的来源。视觉模型会合并重复知识点，并保留支持结论的画面或字幕。</p>
-        <p v-else class="meta">字幕和所选课件的整个文件会发给已配置的模型。字幕时间按编号解析；课件只核对页码是否落在该文件已记录的页数内。</p>
+        <p v-else-if="aiConfigured" class="meta">生成时会向模型发送所选来源<span v-if="materialKey">和整份课件</span>。<span v-if="materialKey">请核对课件引用内容。</span></p>
         <p v-if="checkingCapabilities" class="note" role="status">正在读取可用整理方式…</p>
-        <p v-else class="note">{{ !capabilities ? '无法读取 AI 状态，可重新打开此页。' : aiConfigured ? 'AI 服务已配置。' : '整理知识点必须先配置模型。未配置时不能开始这次整理。' }} <button class="cite" @click="push('/settings/ai')">{{ aiConfigured ? '管理 AI 服务 →' : '配置 AI 服务 →' }}</button></p>
-        <p v-if="selected.job" class="note" :class="selected.job.status === 'failed' ? 'block' : ''" role="status">{{ statusLabel(selected.job.status) }}{{ selected.job.error ? '：' + selected.job.error : '' }}<span v-if="inProgress"> · 结果会自动更新，已有摘要继续保留。</span></p>
+        <p v-else :class="aiConfigured ? 'meta' : 'note'">{{ !capabilities ? '无法读取 AI 状态，可重新打开此页。' : aiConfigured ? '' : '请先配置模型，再生成摘要。' }} <button class="cite" @click="push('/settings/ai')">{{ aiConfigured ? '管理 AI 服务 →' : '配置 AI 服务 →' }}</button></p>
+        <p v-if="selected.job && selected.job.status !== 'succeeded'" class="note" :class="selected.job.status === 'failed' ? 'block' : ''" role="status">{{ statusLabel(selected.job.status) }}{{ selected.job.error ? '：' + selected.job.error : '' }}<span v-if="inProgress"> · 结果会自动更新，已有摘要继续保留。</span></p>
         <p v-if="!result" class="empty">来源已保存。点击“生成摘要”开始整理。</p>
         <section aria-label="字幕原文">
           <div class="section-title"><h2>{{ available.includes('frame') ? '原始画面与字幕' : '字幕原文' }}</h2><span>{{ filteredCues.length }} 段</span></div>
@@ -307,6 +303,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
 </template>
 
 <style scoped>
-.generation-sources { border: 0; padding: 0; margin: 12px 0; }
-.generation-sources label { display: inline-flex; align-items: center; gap: 6px; margin-right: 1.25rem; }
+.generation-sources { border: 0; padding: 0; margin: 24px 0 12px; min-width: 0; }
+.generation-sources legend { margin-bottom: 8px; font-size: 15px; font-weight: 600; }
+.generation-sources label { font-size: 14px; display: inline-flex; align-items: center; gap: 6px; margin-right: 1.25rem; }
 </style>

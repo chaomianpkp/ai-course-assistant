@@ -43,7 +43,7 @@ async function openPicked() {
 <template>
   <section class="replay-list" aria-label="回放列表">
     <div class="section-title"><h2>已保存回放</h2><span>{{ records.length }} 条</span></div>
-    <p v-if="records.length" class="meta">打开一条查看详情，或勾选多条合并整理。</p>
+    <p v-if="records.length > 1" class="meta">勾选多条可合并整理。</p>
     <div v-for="item in records" :key="item.id" class="replay-row">
       <input v-model="picked" type="checkbox" :value="item.id" :aria-label="'勾选回放：' + item.title" :disabled="disabled || saving" />
       <button class="lecture" :aria-pressed="selectedId === item.id" :disabled="disabled || saving" @click="emit('select', item.id)">
@@ -60,7 +60,7 @@ async function openPicked() {
       <button class="primary" :disabled="disabled || saving">{{ picked.length === 1 ? '打开所选回放' : '合并所选回放（' + picked.length + '）' }}</button>
     </form>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
-    <p v-if="!records.length" class="empty">还没有保存的回放。展开上方「导入一讲字幕或视频」，确认保存后会出现在这里。</p>
+    <p v-if="!records.length" class="empty">还没有回放。请先导入一讲视频。</p>
   </section>
 </template>
 
