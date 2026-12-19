@@ -8,8 +8,10 @@ collect.addEventListener('click',async()=>{
     if(!tab?.url?.startsWith('https://course.pku.edu.cn/'))throw new Error('请先打开已登录的北大教学网课程页面');
     await chrome.scripting.executeScript({target:{tabId:tab.id},files:['parser.js']});
     const results=await chrome.scripting.executeScript({target:{tabId:tab.id},files:['collector.js']});
-    bundle=results[0]?.result;
-    if(!bundle?.collection)throw new Error('未取得完整采集结果，请检查登录或课程页面');
+    const result=results[0]?.result;
+    if(result?.collectionError)throw new Error(result.collectionError);
+    if(!result?.collection)throw new Error('采集脚本未返回完整结果，请刷新课程页后重试');
+    bundle=result;
     const sections=bundle.collection.sections;
     const conflicts=bundle.materials.filter(x=>x.dueInfo?.conflict).length;
     const unknown=bundle.materials.filter(x=>x.category==='作业要求'&&!x.dueInfo?.due).length;

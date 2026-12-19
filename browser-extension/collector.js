@@ -4,15 +4,24 @@
   const {id,name,nav} = parser.documentInfo(document, location.href);
   const choose=(names)=>nav.find(item=>names.includes(item.title))?.url;
   const roots={notices:choose(['课程通知']),assignments:choose(['课程作业']),courseware:choose(['教学内容','课程内容'])};
-  if(Object.values(roots).some(url=>!url)) throw new Error('课程菜单缺少通知、作业或课程内容入口，暂不支持这门课');
+  const labels={notices:'课程通知',assignments:'课程作业',courseware:'教学内容或课程内容'};
+  const missing=Object.keys(roots).filter(key=>!roots[key]).map(key=>labels[key]);
+  if(missing.length) throw new Error(`课程菜单缺少「${missing.join('」「')}」入口，暂不支持这门课`);
   const fetchDoc=async(url)=>{
     parser.safeUrl(url);
     const target=new URL(url);
     if(target.searchParams.get('course_id') !== id) throw new Error('发现跨课程链接，已停止');
-    const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(20000)});
+    let response, html;
+    try {
+      response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(20000)});
+      if(response.ok) html=await response.text();
+    } catch (error) {
+      if(error.name==='TimeoutError') throw new Error('教学网读取超时，请稍后重试');
+      throw new Error('无法连接教学网，请检查网络后重试');
+    }
     if(!response.ok) throw new Error(`教学网读取失败：HTTP ${response.status}`);
     parser.safeUrl(response.url);
-    const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+    const doc=new DOMParser().parseFromString(html,'text/html');
     if(parser.documentInfo(doc,response.url).id !== id)throw new Error('读取结果跨课程，已停止');
     return {doc,url:response.url};
   };
@@ -50,4 +59,7 @@
   if(infoUrl){const page=await fetchDoc(infoUrl);pages.timetable=parser.timetable(page.doc,page.url);}
   const checkedAt=new Date().toISOString();
   return parser.bundle({id,name},pages,checkedAt);
-})()
+})().catch(error => {
+  // Return a serializable result even when executeScript drops rejected promises.
+  return {collectionError: error?.message || '采集脚本执行失败，请刷新课程页后重试'};
+});

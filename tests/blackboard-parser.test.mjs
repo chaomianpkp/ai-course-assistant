@@ -89,7 +89,10 @@ test('collector walks three sections and nested folders using GET only',async()=
  assert.equal(result.schedules.length,1);assert.equal(result.collection.timetable.status,'found');assert.equal(calls.length,6);assert.ok(calls.every(x=>!x.options.method && x.options.credentials==='same-origin'));assert.ok(!JSON.stringify(result).includes('PRIVATE'));
  // A failed HTTP section must reject the whole snapshot rather than report an empty directory.
  context.fetch=async()=>({ok:false,status:503});
- await assert.rejects(vm.runInNewContext(await fs.readFile(new URL('../browser-extension/collector.js',import.meta.url),'utf8'),context),/503/);
+ const failure=await vm.runInNewContext(await fs.readFile(new URL('../browser-extension/collector.js',import.meta.url),'utf8'),context);
+ assert.match(failure.collectionError,/HTTP 503/);
+ assert.equal(failure.collection,undefined);
+ assert.equal(failure.materials,undefined);
 });
 
 test('assessment description date is read without an attempt action',()=>{
