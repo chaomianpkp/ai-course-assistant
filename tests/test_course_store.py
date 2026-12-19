@@ -12,10 +12,12 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
-from server.app import handler_for
+from server.app import ROOT, handler_for
 from server.domain import CourseImport, ValidationError
 from server.repository import CourseRepository
-from support import login
+from support import current_user, login
+
+USER, OTHER = 'student-1', 'student-2'
 
 
 def fixture():
@@ -36,25 +38,25 @@ class RepositoryTests(unittest.TestCase):
 
     def test_dedup_version_and_student_state_survive_restart(self):
         body = fixture()
-        self.assertEqual(self.repo.save_import(CourseImport.parse(body))['inserted'], 2)
-        deadline = self.repo.catalog()['deadlines'][0]
-        self.repo.set_done(deadline['id'], True)
-        self.assertEqual(self.repo.save_import(CourseImport.parse(body))['unchanged'], 2)
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['inserted'], 2)
+        deadline = self.repo.catalog(USER)['deadlines'][0]
+        self.repo.set_done(USER, deadline['id'], True)
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['unchanged'], 2)
         body['materials'][0]['content'] = '更新后的要求'
-        self.assertEqual(self.repo.save_import(CourseImport.parse(body))['updated'], 1)
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['updated'], 1)
         reopened = CourseRepository(self.path)
-        self.assertTrue(reopened.catalog()['deadlines'][0]['done'])
-        material = reopened.catalog()['materials'][0]
+        self.assertTrue(reopened.catalog(USER)['deadlines'][0]['done'])
+        material = reopened.catalog(USER)['materials'][0]
         self.assertEqual(material['version'], 2)
-        self.assertEqual(reopened.history(material['id'])[1]['record']['content'], '完成OOA分析与设计')
+        self.assertEqual(reopened.history(USER, material['id'])[1]['record']['content'], '完成OOA分析与设计')
 
     def test_invalid_last_item_does_not_partially_write(self):
         body = fixture()
         body['deadlines'][0]['due'] = '2026-11-24T23:59'
         with self.assertRaises(ValidationError):
-            self.repo.save_import(CourseImport.parse(body))
-        self.assertEqual(self.repo.catalog()['materials'], [])
-        self.assertEqual(self.repo.catalog()['courses'], [])
+            self.repo.save_import(USER, CourseImport.parse(body))
+        self.assertEqual(self.repo.catalog(USER)['materials'], [])
+        self.assertEqual(self.repo.catalog(USER)['courses'], [])
 
     def test_database_failure_rolls_back_whole_import(self):
         import sqlite3
@@ -64,9 +66,9 @@ class RepositoryTests(unittest.TestCase):
         with closing(self.repo.connect()) as db, db:
             db.execute("CREATE TRIGGER reject_invalid BEFORE INSERT ON records WHEN NEW.id IS NULL BEGIN SELECT RAISE(ABORT, 'bad id'); END")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.repo.save_import(bundle)
-        self.assertEqual(self.repo.catalog()['materials'], [])
-        self.assertEqual(self.repo.catalog()['courses'], [])
+            self.repo.save_import(USER, bundle)
+        self.assertEqual(self.repo.catalog(USER)['materials'], [])
+        self.assertEqual(self.repo.catalog(USER)['courses'], [])
 
     def test_source_urls_and_duplicates_rejected(self):
         for url in ['javascript:alert(1)', 'file:///etc/passwd', 'https://user:password@example.org/', 'https://example.org/?token=secret']:
@@ -82,22 +84,22 @@ class RepositoryTests(unittest.TestCase):
         body=fixture()
         row={'title':'上课安排','weekday':4,'startTime':'09:00','endTime':'10:50','periods':'7~8','location':'示例教室A','rawText':'时间：星期四7~8节（09:00~10:50） 地点：示例教室A','note':'周次待核对','source':{'url':'https://course.pku.edu.cn/info','title':'课程信息','locator':'schedule'}}
         body['schedules']=[row]
-        self.assertEqual(self.repo.save_import(CourseImport.parse(body))['inserted'],3)
-        self.assertEqual(self.repo.save_import(CourseImport.parse(body))['unchanged'],3)
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['inserted'],3)
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['unchanged'],3)
         for field,value in [('weekday',True),('weekday',8),('startTime','25:00'),('endTime','08:00')]:
             invalid=copy.deepcopy(body);invalid['schedules'][0][field]=value
             with self.subTest(field=field,value=value),self.assertRaises(ValidationError): CourseImport.parse(invalid)
         row['location']='示例教室B'
-        self.assertEqual(self.repo.save_import(CourseImport.parse(body))['updated'],1)
-        reopened=CourseRepository(self.path);schedule=reopened.catalog()['schedules'][0]
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['updated'],1)
+        reopened=CourseRepository(self.path);schedule=reopened.catalog(USER)['schedules'][0]
         self.assertEqual(schedule['location'],'示例教室B')
-        self.assertEqual(reopened.history(schedule['id'])[1]['record']['location'],'示例教室A')
-        with self.assertRaises(KeyError):reopened.set_done(schedule['id'],True)
+        self.assertEqual(reopened.history(USER, schedule['id'])[1]['record']['location'],'示例教室A')
+        with self.assertRaises(KeyError):reopened.set_done(USER, schedule['id'],True)
 
     def test_cannot_mark_a_material_as_done(self):
-        self.repo.save_import(CourseImport.parse(fixture()))
-        material = self.repo.catalog()['materials'][0]
-        with self.assertRaises(KeyError): self.repo.set_done(material['id'], True)
+        self.repo.save_import(USER, CourseImport.parse(fixture()))
+        material = self.repo.catalog(USER)['materials'][0]
+        with self.assertRaises(KeyError): self.repo.set_done(USER, material['id'], True)
 
 
 class ApiTests(unittest.TestCase):
@@ -181,7 +183,8 @@ class ApiTests(unittest.TestCase):
         status, saved = self.request(f"/api/records/{material['id']}/files", payload, 'POST')
         self.assertEqual(status, 201)
         self.assertEqual(saved['pageCount'], 1)
-        self.assertTrue(next((chosen / 'se' / material['id']).glob('*')).is_file())
+        account = current_user(self.base, self.session)
+        self.assertTrue(next((chosen / account / 'se' / material['id']).glob('*')).is_file())
         status, again = self.request(f"/api/records/{material['id']}/files", payload, 'POST')
         self.assertEqual((status, again['duplicate'], again['id']), (200, True, saved['id']))
         pages = self.request(f"/api/records/{material['id']}/files/{saved['id']}/pages")[1]
@@ -266,3 +269,120 @@ class BlackboardTests(unittest.TestCase):
         body['collection']['sections']['notices']['count']=0
         body['collection']['sections']['assignments']['url']='https://course.pku.edu.cn/content?course_id=_2_1'
         with self.assertRaises(ValidationError):validate_collection(body)
+
+
+class AccountIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = CourseRepository(Path(self.temp.name) / 'test.sqlite3')
+
+    def test_same_course_and_source_are_stored_once_per_account(self):
+        body = fixture()
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['inserted'], 2)
+        self.assertEqual(self.repo.save_import(OTHER, CourseImport.parse(body))['inserted'], 2)
+        deadline = self.repo.catalog(USER)['deadlines'][0]
+        self.repo.set_done(USER, deadline['id'], True)
+        mine, theirs = self.repo.catalog(USER), self.repo.catalog(OTHER)
+        self.assertEqual((len(mine['courses']), len(mine['materials']), mine['deadlines'][0]['done']), (1, 1, True))
+        self.assertEqual((len(theirs['courses']), len(theirs['materials']), theirs['deadlines'][0]['done']), (1, 1, False))
+        changed = fixture()
+        changed['materials'][0]['content'] = '更新后的要求'
+        self.assertEqual(self.repo.save_import(USER, CourseImport.parse(changed))['updated'], 1)
+        self.assertEqual(self.repo.catalog(OTHER)['materials'][0]['content'], '完成OOA分析与设计')
+        material = mine['materials'][0]['id']
+        self.assertEqual([v['record']['content'] for v in self.repo.history(OTHER, material)], ['完成OOA分析与设计'])
+        self.assertEqual([(v['version'], v['record']['content']) for v in self.repo.history(USER, material)],
+                         [(2, '更新后的要求'), (1, '完成OOA分析与设计')])
+
+    def test_records_of_one_account_are_unknown_to_another(self):
+        self.repo.save_import(USER, CourseImport.parse(fixture()))
+        deadline = self.repo.catalog(USER)['deadlines'][0]
+        with self.assertRaises(KeyError):
+            self.repo.set_done(OTHER, deadline['id'], True)
+        self.assertEqual(self.repo.history(OTHER, deadline['id']), [])
+        self.assertFalse(self.repo.catalog(USER)['deadlines'][0]['done'])
+        self.repo.create_course(USER, {'id': 'se', 'name': '软件工程'})
+        self.repo.create_course(OTHER, {'id': 'se', 'name': '另一门同编号的课'})
+        with self.assertRaises(ValidationError):
+            self.repo.create_course(USER, {'id': 'se', 'name': '改名'})
+        self.assertEqual([c['name'] for c in self.repo.catalog(OTHER)['courses']], ['另一门同编号的课'])
+
+
+class MaterialIsolationTests(unittest.TestCase):
+    """Course files and the storage directory belong to one account."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = CourseRepository(Path(self.temp.name) / 'test.sqlite3')
+        self.http = ThreadingHTTPServer(('127.0.0.1', 0), handler_for(self.repo, Path(self.temp.name)))
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.close)
+        self.base = f'http://127.0.0.1:{self.http.server_port}'
+        self.alice, self.bob = login(self.base), login(self.base, email='other@example.edu')
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join()
+        self.http.RequestHandlerClass.replay_service.close()
+
+    def call(self, path, data=None, method=None, session=None):
+        request = Request(self.base + path, data=json.dumps(data).encode() if data is not None else None,
+                          method=method, headers={'Content-Type': 'application/json', **(session or self.alice)})
+        try:
+            with urlopen(request, timeout=5) as result:
+                raw = result.read()
+                return result.status, json.loads(raw) if raw.lstrip()[:1] in (b'{', b'[') else raw
+        except HTTPError as error:
+            with error:
+                return error.code, json.load(error)
+
+    def test_course_files_and_directory_never_cross_accounts(self):
+        from server.material_files import MaterialStore
+        payload = {'filename': '第1讲.txt', 'contentBase64': base64.b64encode('甲的课件'.encode()).decode()}
+        self.assertEqual(self.call('/api/imports', fixture(), 'POST')[0], 200)
+        self.assertEqual(self.call('/api/imports', fixture(), 'POST', self.bob)[0], 200)
+        mine = self.call('/api/catalog')[1]['materials'][0]
+        theirs = self.call('/api/catalog', session=self.bob)[1]['materials'][0]
+        self.assertEqual(mine['id'], theirs['id'])
+        self.assertEqual((mine['files'], theirs['files']), ([], []))
+        status, saved = self.call(f"/api/records/{mine['id']}/files", payload, 'POST')
+        self.assertEqual(status, 201)
+        self.assertEqual(self.call(f"/api/records/{mine['id']}/files/{saved['id']}/pages")[1]['pages'][0]['text'], '甲的课件')
+        # 乙有同编号的资料，但没有甲的文件：列表里看不到，按编号访问返回 404。
+        self.assertEqual(self.call('/api/catalog', session=self.bob)[1]['materials'][0]['files'], [])
+        for path in (f"/api/records/{mine['id']}/files/{saved['id']}",
+                     f"/api/records/{mine['id']}/files/{saved['id']}/pages"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, session=self.bob)[0], 404)
+        # 课件只能用于自己账号的回放：乙没有这份文件时，按甲的文件编号提交返回 404。
+        class Summarizer:
+            label = '测试模型'
+            def summarize(self, replay):
+                return {'chapters': [{'title': '一句', 'summary': '一句', 'cueIds': [replay['cues'][0]['id']]}]}
+        self.http.RequestHandlerClass.replay_service.configure_ai(Summarizer())
+        replay = {'courseId': 'se', 'title': '回放', 'filename': 'a.srt',
+                  'content': '1\n00:00:00,000 --> 00:00:01,000\n一句\n'}
+        rid = self.call('/api/replays', replay, 'POST', self.bob)[1]['id']
+        choice = {'provider': 'ai', 'materialFile': {'recordId': mine['id'], 'fileId': saved['id']}}
+        self.assertEqual(self.call(f'/api/replays/{rid}/jobs', choice, 'POST', self.bob)[0], 404)
+        # 乙上传同一份文件：编号相同，各存一份。
+        status, his = self.call(f"/api/records/{mine['id']}/files", payload, 'POST', self.bob)
+        self.assertEqual((status, his['id']), (201, saved['id']))
+        self.assertEqual(len(self.call('/api/catalog')[1]['materials'][0]['files']), 1)
+        self.assertEqual(len(self.call('/api/catalog', session=self.bob)[1]['materials'][0]['files']), 1)
+        self.assertEqual(self.call(f'/api/replays/{rid}/jobs', choice, 'POST', self.bob)[0], 202)
+        alice, bob = current_user(self.base, self.alice), current_user(self.base, self.bob)
+        store = MaterialStore(self.repo.path, ROOT)
+        self.assertEqual([path.split('/')[0] for path in store.paths_of(alice)], [alice])
+        self.assertEqual([path.split('/')[0] for path in store.paths_of(bob)], [bob])
+        self.assertTrue((store.directory(alice) / store.paths_of(alice)[0]).is_file())
+        self.assertTrue((store.directory(bob) / store.paths_of(bob)[0]).is_file())
+        # 资料目录各设各的。
+        chosen = Path(self.temp.name) / 'mine'
+        self.assertTrue(self.call('/api/materials/storage', {'directory': str(chosen)}, 'POST')[1]['custom'])
+        self.assertEqual(Path(self.call('/api/materials/storage')[1]['directory']), chosen.resolve())
+        self.assertFalse(self.call('/api/materials/storage', session=self.bob)[1]['custom'])

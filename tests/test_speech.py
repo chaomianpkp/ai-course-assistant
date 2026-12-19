@@ -22,7 +22,9 @@ from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ReplayRepository, ReplayService
 from server.speech import LocalSpeech, SpeechUnavailable
-from support import login
+from support import current_user, login
+
+USER = 'student-1'
 
 
 def wav_bytes(frames=16000, rate=16000, sample=32):
@@ -152,7 +154,6 @@ class SpeechHttpTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         courses = CourseRepository(Path(folder.name)/'courses.sqlite3')
-        courses.create_course({'id': 'demo', 'name': '演示'})
         self.repo = ReplayRepository(courses)
         service = ReplayService(self.repo)
         self.addCleanup(service.close)
@@ -163,6 +164,9 @@ class SpeechHttpTests(unittest.TestCase):
         Thread(target=http.serve_forever, daemon=True).start()
         self.base = 'http://127.0.0.1:' + str(http.server_port)
         self.session = login(self.base)
+        # Seed through the repository under the same account the HTTP session belongs to.
+        self.user = current_user(self.base, self.session)
+        courses.create_course(self.user, {'id': 'demo', 'name': '演示'})
 
     def call(self, path, data=None, **headers):
         if isinstance(data, dict):
@@ -190,26 +194,26 @@ class SpeechHttpTests(unittest.TestCase):
 
     def test_old_frame_record_attachment_is_atomic_and_repeatable(self):
         jpeg = base64.b64encode(b'\xff\xd8\xff\xdbsource\xff\xd9').decode()
-        record = self.repo.import_replay({'courseId': 'demo', 'title': '原回放', 'filename': 'old.mp4',
+        record = self.repo.import_replay(self.user, {'courseId': 'demo', 'title': '原回放', 'filename': 'old.mp4',
             'sourceKind': 'video', 'durationSeconds': 5, 'frames': [{'time': 2, 'jpeg': jpeg}],
             'sampling': {'mode': 'uniform', 'start': 1, 'end': 3, 'limit': 1}})
         original = record['id']
         path = '/api/replays/' + original + '/captions'
         invalid = {'filename': 'new.srt', 'content': '1\n00:00:03,100 --> 00:00:04,800\n选段外'}
         self.assertEqual(self.call(path, invalid)[0], 400)
-        self.assertEqual(len(self.repo.list()), 1)
+        self.assertEqual(len(self.repo.list(self.user)), 1)
         valid = {'filename': 'new.srt', 'content': '1\n00:00:00,800 --> 00:00:02,000\n口述\n\n'
                  '2\n00:00:04,000 --> 00:00:05,000\n选段外'}
         status, attachment = self.call(path, valid)
         self.assertEqual(status, 201)
         self.assertEqual(self.call(path, valid), (200, {'id': attachment['id'], 'duplicate': True}))
-        source = self.repo.get(original)
+        source = self.repo.get(self.user, original)
         self.assertEqual(len(source['cues']), 1)
         self.assertEqual(source['versions'], [])
-        mixed = self.repo.get(attachment['id'])
-        self.assertEqual(len(self.repo.list()), 3)
+        mixed = self.repo.get(self.user, attachment['id'])
+        self.assertEqual(len(self.repo.list(self.user)), 3)
         self.assertEqual(len(mixed['cues']), 2)
         subtitle = next(c for c in mixed['cues'] if c.get('kind') != 'frame')
         self.assertEqual((subtitle['text'], subtitle['start'], subtitle['end']), ('口述', .8, 2))
-        self.assertEqual(self.repo.frame(mixed['id'], 'f00001'), self.repo.frame(original, 'f00001'))
+        self.assertEqual(self.repo.frame(self.user, mixed['id'], 'f00001'), self.repo.frame(self.user, original, 'f00001'))
         self.assertEqual(self.call('/api/replays/' + mixed['id'] + '/captions', valid)[0], 400)

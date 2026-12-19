@@ -17,6 +17,8 @@ from server.replays import ConflictError, ReplayRepository, ReplayService
 from server.summarizers import ExtractiveSummarizer, GenerationError, normalize_base_url
 from support import login
 
+USER = 'student-1'
+
 
 class SettingsFixture(unittest.TestCase):
     def setUp(self):
@@ -158,8 +160,8 @@ class AISettingsTests(SettingsFixture):
         self.assertFalse(captured[0]['body']['stream'])
         self.assertFalse(self.path.exists())
         self.assertFalse(self.settings.status()['enabled'])
-        self.assertEqual(self.repo.list(), [])
-        self.assertEqual(self.repo.tasks(), [])
+        self.assertEqual(self.repo.list(USER), [])
+        self.assertEqual(self.repo.tasks(USER), [])
 
     def test_probe_rejects_fabricated_citation(self):
         base, _ = self.mock_model(bad_citation=True)
@@ -191,11 +193,11 @@ class AISettingsTests(SettingsFixture):
         self.assertEqual(target_calls, [])
 
     def test_queued_jobs_keep_provider_selected_at_submission(self):
-        self.courses.create_course({'id': 'se', 'name': '软件工程'})
+        self.courses.create_course(USER, {'id': 'se', 'name': '软件工程'})
         body = {'courseId': 'se', 'title': '示例', 'filename': 'sample.srt',
                 'content': '1\n00:00:00,000 --> 00:00:10,000\n识别用户目标。'}
-        first = self.repo.import_replay(body)['id']
-        second = self.repo.import_replay(dict(body, content=body['content'] + '验证失败路径。'))['id']
+        first = self.repo.import_replay(USER, body)['id']
+        second = self.repo.import_replay(USER, dict(body, content=body['content'] + '验证失败路径。'))['id']
         ready, release = threading.Event(), threading.Event()
         class Blocking(ExtractiveSummarizer):
             def summarize(self, replay):
@@ -205,17 +207,17 @@ class AISettingsTests(SettingsFixture):
                 result['chapters'][0]['title'] = '原配置'
                 return result
         self.service.configure_ai(Blocking())
-        job1 = self.service.submit(first, 'ai')
+        job1 = self.service.submit(USER, first, 'ai')
         self.assertTrue(ready.wait(2))
-        job2 = self.service.submit(second, 'ai')
+        job2 = self.service.submit(USER, second, 'ai')
         self.service.configure_ai(None)
         release.set()
         for job in [job1, job2]:
             deadline = time.monotonic() + 4
-            while self.repo.job(job['id'])['status'] in ('queued', 'running') and time.monotonic() < deadline:
+            while self.repo.job(USER, job['id'])['status'] in ('queued', 'running') and time.monotonic() < deadline:
                 time.sleep(0.01)
-            self.assertEqual(self.repo.job(job['id'])['status'], 'succeeded')
-        self.assertEqual(self.repo.get(second)['result']['chapters'][0]['title'], '原配置')
+            self.assertEqual(self.repo.job(USER, job['id'])['status'], 'succeeded')
+        self.assertEqual(self.repo.get(USER, second)['result']['chapters'][0]['title'], '原配置')
 
 
 class AISettingsApiTests(SettingsFixture):

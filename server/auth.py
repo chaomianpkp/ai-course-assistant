@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 
 from server.domain import ValidationError
+from server.repository import account_data_summary, delete_account_data
 
 COOKIE_NAME = 'keji_session'
 SESSION_SECONDS = 7 * 24 * 3600
@@ -80,6 +81,8 @@ class Accounts:
                     user_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS account_events (
                     actor_id TEXT NOT NULL, target_id TEXT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS orphaned_accounts (
+                    user_id TEXT PRIMARY KEY, email TEXT NOT NULL, deleted_at TEXT NOT NULL, deleted_by TEXT NOT NULL);
             ''')
             # Only a previously verified account may be promoted. Never trust a registration email alone.
             admin = db.execute('SELECT id FROM users WHERE id=? AND email=? AND id NOT IN '
@@ -194,7 +197,10 @@ class Accounts:
             temporary = hash_password(password_of(body))
         elif action == 'email':
             new_email = email_of(body)
-        elif action != 'delete':
+        elif action == 'delete':
+            if body.get('data', 'keep') not in ('keep', 'delete'):
+                raise ValidationError('请选择保留或一并删除该学生的课程数据')
+        else:
             raise AuthError(404, '操作不存在')
         with closing(self.repository.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -217,6 +223,14 @@ class Accounts:
             else:
                 db.execute('DELETE FROM temporary_passwords WHERE user_id=?', (target,))
                 db.execute('DELETE FROM users WHERE id=?', (target,))
+                # The account is gone: its data is deleted now, or kept as ownerless data the admin can purge later.
+                if body.get('data') == 'delete':
+                    delete_account_data(db, target)
+                    action = 'delete-data'
+                elif any(account_data_summary(db, target).values()):
+                    db.execute('INSERT OR REPLACE INTO orphaned_accounts VALUES (?,?,?,?)',
+                               (target, row['email'], datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                                self.admin_id))
             db.execute('DELETE FROM sessions WHERE user_id=?', (target,))
             db.execute('INSERT INTO account_events VALUES (?,?,?,?)',
                        (self.admin_id, target, action, datetime.now(timezone.utc).isoformat(timespec='seconds')))
@@ -225,6 +239,26 @@ class Accounts:
             self.failures.pop(row['email'], None)
             if action == 'email':
                 self.failures.pop(new_email, None)
+        return {'ok': True, 'dataDeleted': action == 'delete-data'}
+
+    def orphans(self):
+        """Ownerless data left by deleted accounts, with what each former account still owns."""
+        with closing(self.repository.connect()) as db:
+            rows = db.execute('SELECT * FROM orphaned_accounts ORDER BY deleted_at DESC, user_id').fetchall()
+            return [dict(userId=row['user_id'], email=row['email'], deletedAt=row['deleted_at'],
+                        deletedBy=row['deleted_by'], data=account_data_summary(db, row['user_id'])) for row in rows]
+
+    def delete_orphan(self, user_id):
+        """Delete one former account's data and forget it. The account itself is already gone."""
+        with closing(self.repository.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM orphaned_accounts WHERE user_id=?', (user_id,)).fetchone():
+                raise AuthError(404, '无主数据不存在或已删除')
+            delete_account_data(db, user_id)
+            db.execute('DELETE FROM orphaned_accounts WHERE user_id=?', (user_id,))
+            db.execute('INSERT INTO account_events VALUES (?,?,?,?)',
+                       (self.admin_id, user_id, 'purge', datetime.now(timezone.utc).isoformat(timespec='seconds')))
+        return {'ok': True, 'dataDeleted': True}
 
     def connector_key(self, token):
         with self.lock:

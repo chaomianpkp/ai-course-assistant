@@ -2,15 +2,18 @@ import base64
 from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from server.domain import ValidationError
-from server.repository import CourseRepository
+from server.repository import LEGACY_TABLES, CourseRepository
 from server.replays import ConflictError, ReplayRepository, ReplayService
 from server.subtitles import parse_replay
 from server.summarizers import GenerationError, OpenAICompatibleSummarizer, validate_summary
+
+USER, OTHER = 'student-1', 'student-2'
 
 
 class VideoReplayTests(unittest.TestCase):
@@ -30,19 +33,19 @@ class VideoReplayTests(unittest.TestCase):
         body = dict(self.body, captionFilename='sample.srt', content='1\n00:00:01,000 --> 00:00:02,000\n一句话')
         with tempfile.TemporaryDirectory() as folder:
             courses = CourseRepository(Path(folder) / 'db.sqlite')
-            courses.create_course({'id': 'demo', 'name': '示例'})
+            courses.create_course(USER, {'id': 'demo', 'name': '示例'})
             repo = ReplayRepository(courses)
             service = ReplayService(repo)
             self.addCleanup(service.close)
-            key = repo.import_replay(body)['id']
-            self.assertTrue(repo.import_replay(body)['duplicate'])
-            self.assertNotEqual(key, repo.import_replay(self.body)['id'])
-            self.assertEqual(repo.frame(key, 'f00001'), self.image)
+            key = repo.import_replay(USER, body)['id']
+            self.assertTrue(repo.import_replay(USER, body)['duplicate'])
+            self.assertNotEqual(key, repo.import_replay(USER, self.body)['id'])
+            self.assertEqual(repo.frame(USER, key, 'f00001'), self.image)
             with self.assertRaises(ValidationError):
-                service.submit(key, 'local')
+                service.submit(USER, key, 'local')
             result = {'chapters': [{'title': '演示', 'summary': '观察结果', 'cueIds': ['c00001','f00001']}]}
             provider = OpenAICompatibleSummarizer('http://localhost/v1', '', 'vision')
-            replay = repo.get(key)
+            replay = repo.get(USER, key)
             self.assertNotIn('_frames', replay)
             replay['_frames'] = {'f00001': self.image}
             with patch.object(provider, '_request', return_value={'choices':[{'message':{'content':json.dumps(result)}}]}) as call:
@@ -52,13 +55,13 @@ class VideoReplayTests(unittest.TestCase):
             self.assertIn('1.625', parts[0]['text'])
             self.assertEqual([p['image_url']['url'] for p in parts if p['type'] == 'image_url'],
                              ['data:image/jpeg;base64,'+self.frame['jpeg']])
-            saved = repo.save_result(key, result, 'ai')
+            saved = repo.save_result(USER, key, result, 'ai')
             self.assertEqual(saved['chapters'][0]['citations'][1]['start'], 1.625)
             for ids in (['f99999'], ['c00001']):
                 with self.assertRaises(ValidationError):
-                    repo.save_result(key, {'chapters':[dict(result['chapters'][0], cueIds=ids)]}, 'ai')
-            self.assertEqual(len(repo.get(key)['versions']), 1)
-            self.assertEqual(repo.tasks(), [])
+                    repo.save_result(USER, key, {'chapters':[dict(result['chapters'][0], cueIds=ids)]}, 'ai')
+            self.assertEqual(len(repo.get(USER, key)['versions']), 1)
+            self.assertEqual(repo.tasks(USER), [])
 
     def test_sampling_range_filters_subtitles_without_retiming_their_evidence(self):
         captions = ('1\n00:00:00,000 --> 00:00:01,000\n范围之前\n\n'
@@ -87,30 +90,30 @@ class VideoReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             courses = CourseRepository(Path(folder) / 'db.sqlite')
             for key in ('demo', 'other'):
-                courses.create_course({'id': key, 'name': key})
+                courses.create_course(USER, {'id': key, 'name': key})
             repo = ReplayRepository(courses)
-            visual = repo.import_replay(self.body)['id']
-            captions = repo.import_replay({'title': '说明', 'filename': 'a.srt', 'courseId': 'other',
+            visual = repo.import_replay(USER, self.body)['id']
+            captions = repo.import_replay(USER, {'title': '说明', 'filename': 'a.srt', 'courseId': 'other',
                                            'content': '1\n00:00:01,625 --> 00:00:02,000\n文字证据'})['id']
             def merge(*ids):
-                return repo.merge({'replayIds': list(ids), 'courseId': 'demo'})
+                return repo.merge(USER, {'replayIds': list(ids), 'courseId': 'demo'})
             merged = merge(visual, captions)['id']
             self.assertEqual(merge(captions, visual, visual), {'id': merged, 'duplicate': True})
             self.assertEqual(merge(merged, visual), {'id': merged, 'duplicate': True})
-            replay = repo.get(merged)
+            replay = repo.get(USER, merged)
             self.assertEqual({r['id'] for r in replay['sourceRecords']}, {visual, captions})
             self.assertEqual(len(replay['cues']), 2)
             self.assertEqual({cue['start'] for cue in replay['cues']}, {1.625})
-            self.assertEqual(repo.model_frames(replay), {'f00001': self.image})
-            self.assertEqual(repo.frame(merged, 'f00001'), self.image)
+            self.assertEqual(repo.model_frames(USER, replay), {'f00001': self.image})
+            self.assertEqual(repo.frame(USER, merged, 'f00001'), self.image)
             with self.assertRaises(KeyError):
-                repo.frame(merged, 'f99999')
-            self.assertEqual(repo.get(visual)['versions'], [])
+                repo.frame(USER, merged, 'f99999')
+            self.assertEqual(repo.get(USER, visual)['versions'], [])
             with self.assertRaises(ValidationError):
                 merge(visual, visual)
             with self.assertRaises(KeyError):
                 merge(visual, '0' * 24)
-            self.assertEqual(len(repo.list()), 3)
+            self.assertEqual(len(repo.list(USER)), 3)
 
     def test_dedup_merges_equivalent_evidence_and_keeps_distinct_conclusions(self):
         cues = [{'id': 'f00001', 'start': 5, 'end': 5, 'text': '图', 'kind': 'frame'},
@@ -134,25 +137,25 @@ class VideoReplayTests(unittest.TestCase):
     def test_selected_sources_only_and_historical_edits_keep_their_scope(self):
         with tempfile.TemporaryDirectory() as folder:
             courses = CourseRepository(Path(folder) / 'db.sqlite')
-            courses.create_course({'id': 'demo', 'name': '示例'})
+            courses.create_course(USER, {'id': 'demo', 'name': '示例'})
             repo = ReplayRepository(courses)
-            rid = repo.import_replay(dict(self.body, captionFilename='a.srt',
+            rid = repo.import_replay(USER, dict(self.body, captionFilename='a.srt',
                                          content='1\n00:00:00,000 --> 00:00:02,000\n原文'))['id']
             chapter = {'title': '结论', 'summary': '可复核', 'cueIds': ['c00001']}
-            saved = repo.save_result(rid, {'chapters': [chapter]}, 'local', modalities=['subtitle'])
+            saved = repo.save_result(USER, rid, {'chapters': [chapter]}, 'local', modalities=['subtitle'])
             self.assertEqual(saved['modalities'], ['subtitle'])
             visual = {'chapters': [dict(chapter, cueIds=['f00001'])]}
             with self.assertRaises(ValidationError):
-                repo.save_result(rid, visual, 'manual', expected_version=1)
+                repo.save_result(USER, rid, visual, 'manual', expected_version=1)
             with self.assertRaises(ValidationError):
-                repo.save_result(rid, visual, 'ai', modalities=[])
-            repo.save_result(rid, visual, 'ai', modalities=['frame'])
+                repo.save_result(USER, rid, visual, 'ai', modalities=[])
+            repo.save_result(USER, rid, visual, 'ai', modalities=['frame'])
             with self.assertRaises(ConflictError):
-                repo.save_result(rid, {'chapters': [chapter]}, 'manual', expected_version=1)
-            repo.create_job(rid, 'ai', 10, ['frame'])
+                repo.save_result(USER, rid, {'chapters': [chapter]}, 'manual', expected_version=1)
+            repo.create_job(USER, rid, 'ai', 10, ['frame'])
             with self.assertRaises(ConflictError):
-                repo.create_job(rid, 'ai', 10, ['subtitle'])
-            self.assertEqual(repo.version(rid, 1), saved)
+                repo.create_job(USER, rid, 'ai', 10, ['subtitle'])
+            self.assertEqual(repo.version(USER, rid, 1), saved)
 
     def test_prompt_writes_study_notes_in_all_three_modes(self):
         captions = '1\n00:00:00,000 --> 00:00:02,000\n本段独有的讲解'
@@ -211,25 +214,63 @@ class VideoReplayTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(GenerationError):
                 generate([dict(point, frameIds=invalid)])
 
-    def test_existing_database_upgrade_retains_old_summary_and_job(self):
+    def test_legacy_single_user_tables_are_kept_but_not_read(self):
+        # An old single-user database: the tables as they were before accounts, with one course, replay and job.
         with tempfile.TemporaryDirectory() as folder:
-            courses = CourseRepository(Path(folder) / 'old.sqlite')
-            courses.create_course({'id': 'demo', 'name': '原课程'})
-            with closing(courses.connect()) as db, db:
-                db.execute('''CREATE TABLE replay_jobs (id TEXT PRIMARY KEY, replay_id TEXT, provider TEXT,
-                           status TEXT, error TEXT, error_code TEXT, result_version INTEGER, created_at TEXT, updated_at TEXT)''')
+            path = Path(folder) / 'old.sqlite'
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executescript('''
+                    CREATE TABLE courses (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                    CREATE TABLE records (id TEXT PRIMARY KEY, course_id TEXT NOT NULL, kind TEXT NOT NULL,
+                        data TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                    CREATE TABLE history (record_id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
+                        recorded_at TEXT NOT NULL, PRIMARY KEY(record_id, version));
+                    CREATE TABLE student_state (record_id TEXT PRIMARY KEY, done INTEGER NOT NULL DEFAULT 0);
+                    CREATE TABLE course_sync (course_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                    CREATE TABLE imports (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, summary TEXT NOT NULL);
+                    CREATE TABLE replays (id TEXT PRIMARY KEY, course_id TEXT NOT NULL, data TEXT NOT NULL,
+                        created_at TEXT NOT NULL);
+                    CREATE TABLE replay_versions (replay_id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
+                        provider TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(replay_id, version));
+                    CREATE TABLE replay_frames (replay_id TEXT NOT NULL, frame_id TEXT NOT NULL, jpeg BLOB NOT NULL,
+                        PRIMARY KEY(replay_id, frame_id));
+                    CREATE TABLE replay_jobs (id TEXT PRIMARY KEY, replay_id TEXT NOT NULL, provider TEXT NOT NULL,
+                        status TEXT NOT NULL, error TEXT, error_code TEXT, result_version INTEGER,
+                        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, modalities TEXT);
+                    CREATE UNIQUE INDEX one_active_replay_job ON replay_jobs(replay_id)
+                        WHERE status IN ('queued','running');
+                    CREATE TABLE learning_tasks (id TEXT PRIMARY KEY, replay_id TEXT NOT NULL UNIQUE,
+                        course_id TEXT NOT NULL, data TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL);
+                    CREATE TABLE material_files (id TEXT PRIMARY KEY, record_id TEXT NOT NULL, filename TEXT NOT NULL,
+                        relative_path TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                        media_type TEXT NOT NULL, source_url TEXT NOT NULL, page_count INTEGER,
+                        pages TEXT NOT NULL, saved_at TEXT NOT NULL, UNIQUE(record_id, sha256));
+                ''')
+                db.execute("INSERT INTO courses VALUES ('demo', '原课程')")
+                db.execute('INSERT INTO replays VALUES (?,?,?,?)', ('a' * 24, 'demo', '{}', '2026-11-19'))
+                db.execute('INSERT INTO replay_jobs (id,replay_id,provider,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+                           ('old', 'a' * 24, 'ai', 'succeeded', '2026-11-19', '2026-11-19'))
+                db.execute('INSERT INTO material_files VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                           ('c' * 24, 'a' * 24, '第1讲.pdf', 'demo/' + 'a' * 24 + '/old.pdf', 12, 'd' * 64,
+                            'application/pdf', '', 1, '[]', '2026-11-19'))
+            courses = CourseRepository(path)
             repo = ReplayRepository(courses)
-            rid = repo.import_replay(self.body)['id']
-            old = validate_summary({'chapters': [{'title': '旧标题', 'summary': '旧内容', 'cueIds': ['f00001']}]},
-                                   repo.get(rid)['cues'])
-            with closing(courses.connect()) as db, db:
-                db.execute('INSERT INTO replay_versions VALUES (?,?,?,?,?)', (rid, 1, json.dumps(old), 'ai', '2026-11-19'))
-                db.execute('INSERT INTO replay_jobs (id,replay_id,provider,status,result_version) VALUES (?,?,?,?,?)',
-                           ('old', rid, 'ai', 'succeeded', 1))
-            reopened = ReplayRepository(courses)
-            self.assertIsNone(reopened.job('old')['modalities'])
-            self.assertEqual(reopened.get(rid)['result']['chapters'], old['chapters'])
-            edited = reopened.save_result(rid, old, 'manual', expected_version=1)
-            self.assertEqual(edited['modalities'], ['frame'])
-            self.assertEqual(reopened.frame(rid, 'f00001'), self.image)
-            self.assertNotIn('modalities', reopened.version(rid, 1))
+            self.assertEqual(courses.catalog(USER)['courses'], [])
+            self.assertEqual(repo.list(USER), [])
+            for read in (lambda: repo.get(USER, 'a' * 24), lambda: repo.job(USER, 'old'),
+                         lambda: repo.frame(USER, 'a' * 24, 'f00001'), lambda: repo.version(USER, 'a' * 24, 1)):
+                with self.assertRaises(KeyError):
+                    read()
+            with closing(courses.connect()) as db:
+                for name in LEGACY_TABLES:
+                    self.assertEqual(db.execute(f'SELECT COUNT(*) FROM legacy_{name}').fetchone()[0],
+                                     1 if name in ('courses', 'replays', 'replay_jobs', 'material_files') else 0)
+            # New per-account data works next to the kept tables, including the course id the old row used.
+            courses.create_course(USER, {'id': 'demo', 'name': '原课程'})
+            rid = repo.import_replay(USER, self.body)['id']
+            result = validate_summary({'chapters': [{'title': '新标题', 'summary': '新内容', 'cueIds': ['f00001']}]},
+                                      repo.get(USER, rid)['cues'])
+            self.assertEqual(repo.save_result(USER, rid, result, 'ai')['modalities'], ['frame'])
+            self.assertEqual(repo.frame(USER, rid, 'f00001'), self.image)
+            self.assertEqual(repo.get(USER, rid)['versions'][0]['version'], 1)

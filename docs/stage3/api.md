@@ -92,7 +92,7 @@ sequenceDiagram
 
 `GET /api/health`、注册和登录之外的所有 `/api` 接口都要求有效会话，未登录返回 401 `请先登录`，鉴权未通过时不解析请求体。拒绝写入后，连接关闭前最多丢弃 64 KiB 在途数据，避免 Windows 客户端收不到错误响应。教学网扩展不携带 Cookie：连接码 `GET /api/connector` 只发给已登录学生，每个账号一个，退出登录即失效；`POST /api/blackboard/imports` 仍凭 `X-Keji-Key` 写入。写接口继续校验 Host 与 Origin，Cookie 会话因此不会被跨站请求利用。
 
-学生账号仍共享课程、资料、回放和学习任务。管理员会话不能读写课程、查看模型设置或获取教学网连接码。
+登录决定谁能读写课程数据，课程数据按账号隔离：每个学生只看到和修改自己的课程、资料、课件文件、回放和学习任务，访问其他账号的记录返回 404。两位学生用同一个课程编号或导入同一份字幕时各存一份。旧版单用户库升级时，表改名为 `legacy_*` 保留但不迁移，需要重新导入。管理员会话不能读写课程、查看模型设置或获取教学网连接码。
 
 ### 管理员
 
@@ -103,9 +103,11 @@ sequenceDiagram
 | GET | `/api/admin/users` | 返回 `{users:[{id,email,createdAt}]}`，仅列出学生，注册时间为 UTC ISO 8601 |
 | POST | `/api/admin/users/{id}/email` | `currentEmail`、新 `email`，重复返回 409 |
 | POST | `/api/admin/users/{id}/reset` | `currentEmail`、`password`，临时密码只在请求中提交，有效 30 分钟 |
-| POST | `/api/admin/users/{id}/delete` | `currentEmail` 由管理员再次输入，删除账号及临时密码状态，保留共享课程 |
+| POST | `/api/admin/users/{id}/delete` | `currentEmail` 由管理员再次输入；`data` 为 `keep`（默认）或 `delete`，选择保留还是一并删除该学生的课程数据 |
+| GET | `/api/admin/orphans` | 返回 `{orphans:[{userId,email,deletedAt,deletedBy,data:{courses,records,replays,tasks,files,bytes}}]}`，账号已删除但数据保留的记录 |
+| POST | `/api/admin/orphans/{id}/delete` | 删除该无主数据及课件文件；不存在或已删除返回 404 |
 
-写入时校验目标 ID 和当前邮箱。修改管理员返回 403，找不到用户返回 404，邮箱已变更返回 409，格式错误返回 400。成功后撤销该学生全部会话与连接码。SQLite 新增 `account_events` 记录操作者 ID、目标 ID、操作和时间，`temporary_passwords` 只记账号 ID 和失效时间。临时密码沿用原密码的哈希存储。
+写入时校验目标 ID 和当前邮箱。修改管理员返回 403，找不到用户返回 404，邮箱已变更返回 409，格式错误返回 400。成功后撤销该学生全部会话与连接码。删除账号时，`data` 省略或为 `keep` 会保留该学生的课程数据，并在 `orphaned_accounts` 记下原邮箱、删除时间和管理员，之后由 `GET /api/admin/orphans` 列出、`POST /api/admin/orphans/{id}/delete` 清除；`data` 为 `delete` 则在同一事务里删除该学生的全部业务行和课件文件，不留无主数据；其他取值返回 400。`account_events` 的操作记为 `delete`、`delete-data` 或 `purge`。SQLite 新增 `account_events` 记录操作者 ID、目标 ID、操作和时间，`temporary_passwords` 只记账号 ID 和失效时间。临时密码沿用原密码的哈希存储。
 
 用有效临时密码登录时，`POST /api/auth/login` 返回 428 且不设置会话。客户端重新提交 `email`、临时 `password` 和不同的 `newPassword`（8 至 128 位），成功后才签发会话。过期返回 401，需再次重置。
 
@@ -113,11 +115,11 @@ sequenceDiagram
 
 字幕 ID 根据课程 ID 和规范化字幕内容计算；同一内容换文件名仍是同一回放，跨课程不会合并。原始字幕记录不被重新生成覆盖。
 
-`replay_versions` 使用 `(replay_id, version)` 主键。每次生成和编辑都追加版本；人工编辑使用 `baseVersion` 乐观锁。`learning_tasks` 对回放 ID 建唯一约束，并保存确认时的章节及引用快照。重新生成、失败重试、重复导入不会改动任务或完成状态。
+`replay_versions` 使用 `(user_id, replay_id, version)` 主键。每次生成和编辑都追加版本；人工编辑使用 `baseVersion` 乐观锁。`learning_tasks` 对 `(user_id, replay_id)` 建唯一约束，并保存确认时的章节及引用快照。重新生成、失败重试、重复导入不会改动任务或完成状态。
 
-`replay_jobs` 持久化状态，数据库部分唯一索引防止同一回放出现两个活动任务。默认五个工作线程、总容量二十五；超限返回 429。启动恢复将未结束的旧任务标记为 `INTERRUPTED`，不自动调用付费模型，用户可手动重试。模型请求总超时由保存的设置决定，最长 300 秒，输出最多 512 KiB，无自动网络重试或重定向；失败不会切换成本地结果。
+`replay_jobs` 持久化状态，数据库部分唯一索引防止同一账号的同一回放出现两个活动任务。默认五个工作线程、总容量二十五；超限返回 429。启动恢复将未结束的旧任务标记为 `INTERRUPTED`，不自动调用付费模型，用户可手动重试。模型请求总超时由保存的设置决定，最长 300 秒，输出最多 512 KiB，无自动网络重试或重定向；失败不会切换成本地结果。
 
-所有 SQLite 连接显式关闭。旧版本数据库通过 `CREATE TABLE IF NOT EXISTS` 增加表，不删除或改写阶段二资料。`users` 与 `sessions` 按同样方式加入现有数据库；过期会话在登录和访问时清理。备份使用 SQLite Backup API，恢复测试验证课程、摘要版本、任务与完成状态一致。
+所有 SQLite 连接显式关闭。旧版本数据库通过 `CREATE TABLE IF NOT EXISTS` 增加表，不删除或改写阶段二资料。`users` 与 `sessions` 按同样方式加入现有数据库；没有 `user_id` 的旧版业务表改名为 `legacy_*`，内容保留、不再读取。数据库位置由 `--db` 或 `KEJI_DB_PATH` 指定，默认 `.local-data/courses.sqlite3`。过期会话在登录和访问时清理。备份使用 SQLite Backup API，恢复测试验证课程、摘要版本、任务与完成状态一致。
 
 ## 参考依据
 

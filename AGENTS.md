@@ -1,6 +1,6 @@
 # 课迹开发约定
 
-本项目是课程辅助工具，学生注册并登录后使用。数据保存在本机一份 SQLite 中，账号之间尚未隔离。第三阶段在 `stage2/public-pr` 基础上开发。
+本项目是课程辅助工具，学生注册并登录后使用。数据保存在本机一份 SQLite 中，按账号隔离。第三阶段在 `stage2/public-pr` 基础上开发。
 
 - 保留 Vue 3、Vite 和 Python 标准库 HTTP + SQLite 技术栈。常用命令：`npm ci`、`npm test`、`npm run build`、`npm start`；Python 3.10+，Node 22.12+。
 - 原始字幕、摘要版本、处理任务、学习任务分别保存。重新生成不能覆盖历史摘要或用户完成状态。

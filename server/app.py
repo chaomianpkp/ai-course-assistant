@@ -120,6 +120,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     self.require_admin()
                     if path == '/api/admin/users':
                         return self.json_response(200, {'users': accounts.students()})
+                    if path == '/api/admin/orphans':
+                        return self.json_response(200, {'orphans': accounts.orphans()})
                     return self.json_response(404, {'error': '接口不存在'})
                 self.require_user(allow_admin=path == '/api/auth/me')
             if path == '/api/auth/me':
@@ -130,17 +132,18 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     return self.json_response(403, {'error':'连接码只能在本机课迹页面查看'})
                 return self.json_response(200, {'pairingCode': accounts.connector_key(self.session_token())})
             if path == '/api/materials/storage':
-                return self.json_response(200, materials.status())
+                return self.json_response(200, materials.status(self.user['id']))
             if path == '/api/catalog':
-                catalog = repository.catalog()
-                materials.attach(catalog['materials'])
-                return self.json_response(200, dict(catalog, tasks=replays.tasks(), replays=replays.list()))
+                user = self.user['id']
+                catalog = repository.catalog(user)
+                materials.attach(user, catalog['materials'])
+                return self.json_response(200, dict(catalog, tasks=replays.tasks(user), replays=replays.list(user)))
             match = re.fullmatch(r'/api/records/([a-f0-9]{24})/files/([a-f0-9]{24})/pages', path)
             if match:
-                return self.json_response(200, materials.pages_of(*match.groups()))
+                return self.json_response(200, materials.pages_of(self.user['id'], *match.groups()))
             match = re.fullmatch(r'/api/records/([a-f0-9]{24})/files/([a-f0-9]{24})', path)
             if match:
-                target, media_type, filename = materials.open_file(*match.groups())
+                target, media_type, filename = materials.open_file(self.user['id'], *match.groups())
                 payload = target.read_bytes()
                 self.send_response(200)
                 self.send_header('Content-Type', media_type)
@@ -158,10 +161,10 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
             if path == '/api/settings/ai':
                 return self.json_response(200, settings.status())
             if path == '/api/replays':
-                return self.json_response(200, {'replays': replays.list()})
+                return self.json_response(200, {'replays': replays.list(self.user['id'])})
             match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/frames/(f[0-9]{5})', path)
             if match:
-                image = replays.frame(*match.groups())
+                image = replays.frame(self.user['id'], *match.groups())
                 self.send_response(200)
                 self.send_header('Content-Type', 'image/jpeg')
                 self.send_header('Content-Length', str(len(image)))
@@ -172,16 +175,16 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return
             match = re.fullmatch(r'/api/replays/([a-f0-9]{24})', path)
             if match:
-                return self.json_response(200, replays.get(match[1]))
+                return self.json_response(200, replays.get(self.user['id'], match[1]))
             match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/versions/([1-9][0-9]*)', path)
             if match:
-                return self.json_response(200, replays.version(match[1], int(match[2])))
+                return self.json_response(200, replays.version(self.user['id'], match[1], int(match[2])))
             match = re.fullmatch(r'/api/jobs/([a-f0-9]{32})', path)
             if match:
-                return self.json_response(200, replays.job(match[1]))
+                return self.json_response(200, replays.job(self.user['id'], match[1]))
             match = re.fullmatch(r'/api/records/([a-f0-9]{24})/history', path)
             if match:
-                return self.json_response(200, {'versions': repository.history(match[1])})
+                return self.json_response(200, {'versions': repository.history(self.user['id'], match[1])})
             if path.startswith('/api/'):
                 return self.json_response(404, {'error': '接口不存在'})
             target = (dist / unquote(path).lstrip('/')).resolve()
@@ -234,6 +237,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 user = accounts.user_for_connector(self.headers.get('X-Keji-Key', ''))
                 if user is None:
                     raise ValidationError('连接码无效，请从当前课迹页面重新复制')
+                # The pairing code stands in for the session, so imports land in that student's account.
+                self.user = user
                 return user
             if origin and origin not in allowed:
                 raise ValidationError('不允许此来源写入')
@@ -304,9 +309,15 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 if endpoint.startswith('/api/admin/'):
                     self.require_admin()
                     match = re.fullmatch(r'/api/admin/users/([a-f0-9]{24})/(email|reset|delete)', endpoint)
-                    if not match:
+                    orphan = re.fullmatch(r'/api/admin/orphans/([a-f0-9]{24})/delete', endpoint)
+                    if not match and not orphan:
                         return self.json_response(404, {'error': '接口不存在'})
-                    accounts.manage_student(match[1], match[2], self.read_body(maximum=4096))
+                    body = self.read_body(maximum=4096)
+                    target = (match or orphan)[1]
+                    paths = materials.paths_of(target)
+                    result = accounts.delete_orphan(target) if orphan else accounts.manage_student(target, match[2], body)
+                    if result['dataDeleted']:
+                        materials.remove_files(target, paths)
                     return self.json_response(200, {'ok': True})
                 if endpoint == '/api/speech/transcribe':
                     self.require_user()
@@ -337,20 +348,20 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     return self.json_response(200, {'cues': speech.transcribe_media(media[1], start, end, language)})
                 if endpoint == '/api/materials/storage':
                     self.require_user()
-                    return self.json_response(200, materials.set_directory(self.read_body()))
+                    return self.json_response(200, materials.set_directory(self.user['id'], self.read_body()))
                 stored = re.fullmatch(r'/api/records/([a-f0-9]{24})/files', endpoint)
                 if stored and self.headers.get_content_type() == 'application/octet-stream':
                     raw = self.read_payload('application/octet-stream', 200 * 1024 * 1024, extension=True)
                     filename = unquote(self.headers.get('X-Keji-Filename', '') or '')
                     source = self.headers.get('X-Keji-Source', '') or ''
-                    result = materials.save_bytes(stored[1], filename, raw, source, self.headers.get('X-Keji-Type', ''))
+                    result = materials.save_bytes(self.user['id'], stored[1], filename, raw, source, self.headers.get('X-Keji-Type', ''))
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 if stored:
                     extension = self.headers.get('X-Keji-Key') is not None
                     if not extension:
                         self.require_user()
                     body = self.read_body(extension=extension, maximum=29 * 1024 * 1024)
-                    result = materials.save(stored[1], body)
+                    result = materials.save(self.user['id'], stored[1], body)
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 attach = re.fullmatch(r'/api/replays/([a-f0-9]{24})/captions', endpoint)
                 if endpoint != '/api/blackboard/imports':
@@ -358,38 +369,38 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 body = self.read_body(extension=endpoint == '/api/blackboard/imports',
                                       maximum=32 * 1024 * 1024 if attach or endpoint in ('/api/replays', '/api/replays/preview') else MAX_BODY)
                 if attach:
-                    result = replays.attach_captions(attach[1], body)
+                    result = replays.attach_captions(self.user['id'], attach[1], body)
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 if endpoint == '/api/settings/ai':
                     return self.json_response(200, settings.update(body))
                 if endpoint in ('/api/settings/ai/test', '/api/settings/ai/models'):
                     return self.json_response(200, settings.probe(body, models=endpoint.endswith('/models')))
                 if endpoint == '/api/courses':
-                    return self.json_response(201, repository.create_course(body))
+                    return self.json_response(201, repository.create_course(self.user['id'], body))
                 if endpoint == '/api/replays/preview':
                     replay = parse_replay(body)
                     return self.json_response(200, {'cueCount': len(replay['cues']), 'duration': replay['duration'],
                                                     'sample': replay['cues'][:5]})
                 if endpoint == '/api/replays':
-                    result = replays.import_replay(body)
+                    result = replays.import_replay(self.user['id'], body)
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 if endpoint == '/api/replays/merge':
-                    result = replays.merge(body)
+                    result = replays.merge(self.user['id'], body)
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/(jobs|tasks)', endpoint)
                 if match:
                     if not isinstance(body, dict):
                         raise ValidationError('请求必须是 JSON 对象')
                     if match[2] == 'jobs':
-                        return self.json_response(202, service.submit(match[1], body.get('provider'), body.get('modalities'), body.get('materialFile')))
-                    return self.json_response(200, replays.confirm_task(match[1], body))
+                        return self.json_response(202, service.submit(self.user['id'], match[1], body.get('provider'), body.get('modalities'), body.get('materialFile')))
+                    return self.json_response(200, replays.confirm_task(self.user['id'], match[1], body))
                 if endpoint not in ('/api/imports', '/api/blackboard/imports'):
                     return self.json_response(404, {'error': '接口不存在'})
                 if endpoint == '/api/blackboard/imports':
                     from server.blackboard import validate_collection
                     validate_collection(body)
                 bundle = CourseImport.parse(body)
-                return self.json_response(200, repository.save_import(bundle))
+                return self.json_response(200, repository.save_import(self.user['id'], bundle))
             except ValidationError as error:
                 return self.json_response(400, {'error': str(error)})
             except AuthError as error:
@@ -418,14 +429,14 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 if summary_match:
                     if not isinstance(body, dict) or type(body.get('baseVersion')) is not int or body['baseVersion'] < 1:
                         raise ValidationError('编辑需要提供有效的原版本号')
-                    return self.json_response(200, replays.save_result(summary_match[1], body, 'manual', expected_version=body['baseVersion']))
+                    return self.json_response(200, replays.save_result(self.user['id'], summary_match[1], body, 'manual', expected_version=body['baseVersion']))
                 match = re.fullmatch(r'/api/(deadlines|tasks)/([a-f0-9]{24})', path)
                 if not match:
                     return self.json_response(404, {'error': '接口不存在'})
                 if not isinstance(body, dict) or type(body.get('done')) is not bool:
                     raise ValidationError('done 必须是布尔值')
                 setter = repository.set_done if match[1] == 'deadlines' else replays.set_task_done
-                return self.json_response(200, setter(match[2], body['done']))
+                return self.json_response(200, setter(self.user['id'], match[2], body['done']))
             except ValidationError as error:
                 return self.json_response(400, {'error': str(error)})
             except AuthError as error:
@@ -464,7 +475,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8765)
-    parser.add_argument('--db', default=str(ROOT / '.local-data' / 'courses.sqlite3'))
+    parser.add_argument('--db', default=os.environ.get('KEJI_DB_PATH') or str(ROOT / '.local-data' / 'courses.sqlite3'))
     args = parser.parse_args()
     repository = CourseRepository(args.db)
     service = ReplayService(ReplayRepository(repository))

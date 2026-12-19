@@ -1,9 +1,36 @@
-"""SQLite transaction boundary; content versions and student state are separate."""
+"""SQLite transaction boundary; content versions and student state are separate and scoped to one account."""
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import json
 import sqlite3
+
+# Every table that holds one student's course data, keyed by user_id.
+ACCOUNT_TABLES = ('courses', 'records', 'history', 'student_state', 'course_sync', 'imports',
+                  'replays', 'replay_versions', 'replay_frames', 'replay_jobs', 'learning_tasks', 'material_files')
+# The same tables written before accounts existed. They are kept under legacy_* and are never read by the app.
+LEGACY_TABLES = ACCOUNT_TABLES
+
+
+def _table_exists(db, table):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+
+
+def delete_account_data(db, user_id):
+    """Delete every row owned by one account inside the caller's transaction; returns the deleted row counts."""
+    return {table: db.execute(f'DELETE FROM {table} WHERE user_id=?', (user_id,)).rowcount
+            for table in ACCOUNT_TABLES if _table_exists(db, table)}
+
+
+def account_data_summary(db, user_id):
+    """How much one account owns: courses, records, replays, learning tasks, course files and stored bytes."""
+    counts = {table: db.execute(f'SELECT COUNT(*) FROM {table} WHERE user_id=?', (user_id,)).fetchone()[0]
+              for table in ACCOUNT_TABLES if _table_exists(db, table)}
+    size = db.execute('SELECT COALESCE(SUM(size),0) FROM material_files WHERE user_id=?', (user_id,)).fetchone()[0] \
+        if _table_exists(db, 'material_files') else 0
+    return {'courses': counts.get('courses', 0), 'records': counts.get('records', 0),
+            'replays': counts.get('replays', 0), 'tasks': counts.get('learning_tasks', 0),
+            'files': counts.get('material_files', 0), 'bytes': size}
 
 
 class CourseRepository:
@@ -11,27 +38,43 @@ class CourseRepository:
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
+            legacy = self._legacy_tables(db)
+            if legacy:
+                db.execute('DROP INDEX IF EXISTS one_active_replay_job')
+                for name in legacy:
+                    db.execute(f'ALTER TABLE {name} RENAME TO legacy_{name}')
             db.executescript('''
-                CREATE TABLE IF NOT EXISTS courses (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS courses (user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(user_id, id));
                 CREATE TABLE IF NOT EXISTS records (
-                    id TEXT PRIMARY KEY, course_id TEXT NOT NULL, kind TEXT NOT NULL,
-                    data TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                    user_id TEXT NOT NULL, id TEXT NOT NULL, course_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    data TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(user_id, id));
                 CREATE TABLE IF NOT EXISTS history (
-                    record_id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
-                    recorded_at TEXT NOT NULL, PRIMARY KEY(record_id, version));
+                    user_id TEXT NOT NULL, record_id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL, PRIMARY KEY(user_id, record_id, version));
                 CREATE TABLE IF NOT EXISTS student_state (
-                    record_id TEXT PRIMARY KEY, done INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS course_sync (course_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                    user_id TEXT NOT NULL, record_id TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, record_id));
+                CREATE TABLE IF NOT EXISTS course_sync (
+                    user_id TEXT NOT NULL, course_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(user_id, course_id));
                 CREATE TABLE IF NOT EXISTS imports (
-                    id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, summary TEXT NOT NULL);
+                    id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL, summary TEXT NOT NULL);
             ''')
+
+    @staticmethod
+    def _legacy_tables(db):
+        """Business tables that exist without user_id, written before accounts."""
+        found = []
+        for name in LEGACY_TABLES:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() and \
+                    'user_id' not in {row['name'] for row in db.execute(f'PRAGMA table_info({name})')}:
+                found.append(name)
+        return found
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         return db
 
-    def create_course(self, body):
+    def create_course(self, user_id, body):
         from server.domain import ValidationError, text
         import re
         if not isinstance(body, dict):
@@ -40,56 +83,56 @@ class CourseRepository:
         if not re.fullmatch(r'[A-Za-z0-9_-]+', course['id']):
             raise ValidationError('课程编号只能包含字母、数字、下划线或横线')
         with closing(self.connect()) as db, db:
-            existing = db.execute('SELECT * FROM courses WHERE id=?', (course['id'],)).fetchone()
+            existing = db.execute('SELECT * FROM courses WHERE user_id=? AND id=?', (user_id, course['id'])).fetchone()
             if existing and existing['name'] != course['name']:
                 raise ValidationError('课程编号已存在，请使用原课程或换一个编号')
-            db.execute('INSERT OR IGNORE INTO courses VALUES (?,?)', (course['id'], course['name']))
+            db.execute('INSERT OR IGNORE INTO courses VALUES (?,?,?)', (user_id, course['id'], course['name']))
         return course
 
-    def save_import(self, bundle):
+    def save_import(self, user_id, bundle):
         now = datetime.now(timezone.utc).isoformat()
         counts = {'inserted': 0, 'updated': 0, 'unchanged': 0}
         with closing(self.connect()) as db, db:
-            db.execute('INSERT INTO courses VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',
-                       (bundle.course['id'], bundle.course['name']))
+            db.execute('INSERT INTO courses VALUES (?,?,?) ON CONFLICT(user_id, id) DO UPDATE SET name=excluded.name',
+                       (user_id, bundle.course['id'], bundle.course['name']))
             for record in bundle.records:
                 encoded = json.dumps(record, ensure_ascii=False, sort_keys=True)
-                old = db.execute('SELECT * FROM records WHERE id=?', (record['id'],)).fetchone()
+                old = db.execute('SELECT * FROM records WHERE user_id=? AND id=?', (user_id, record['id'])).fetchone()
                 if old and old['data'] == encoded:
                     counts['unchanged'] += 1
                     continue
                 version = old['version'] + 1 if old else 1
                 counts['updated' if old else 'inserted'] += 1
-                db.execute('INSERT INTO records VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, version=excluded.version, updated_at=excluded.updated_at',
-                           (record['id'], record['courseId'], record['kind'], encoded, version, now))
-                db.execute('INSERT INTO history VALUES (?,?,?,?)', (record['id'], version, encoded, now))
+                db.execute('INSERT INTO records VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id, id) DO UPDATE SET data=excluded.data, version=excluded.version, updated_at=excluded.updated_at',
+                           (user_id, record['id'], record['courseId'], record['kind'], encoded, version, now))
+                db.execute('INSERT INTO history VALUES (?,?,?,?,?)', (user_id, record['id'], version, encoded, now))
             if bundle.collection is not None:
-                db.execute('INSERT INTO course_sync VALUES (?,?) ON CONFLICT(course_id) DO UPDATE SET data=excluded.data', (bundle.course['id'], json.dumps(bundle.collection, ensure_ascii=False,sort_keys=True)))
-            cursor = db.execute('INSERT INTO imports(created_at,summary) VALUES (?,?)', (now, json.dumps(counts)))
+                db.execute('INSERT INTO course_sync VALUES (?,?,?) ON CONFLICT(user_id, course_id) DO UPDATE SET data=excluded.data', (user_id, bundle.course['id'], json.dumps(bundle.collection, ensure_ascii=False,sort_keys=True)))
+            cursor = db.execute('INSERT INTO imports(user_id, created_at, summary) VALUES (?,?,?)', (user_id, now, json.dumps(counts)))
             materials = [{'id': record['id'], 'source': record['source']}
                          for record in bundle.records if record['kind'] == 'material']
             return dict(counts, importId=cursor.lastrowid, materials=materials)
 
-    def catalog(self):
+    def catalog(self, user_id):
         with closing(self.connect()) as db:
             records = []
-            for row in db.execute('SELECT r.*, COALESCE(s.done,0) AS done FROM records r LEFT JOIN student_state s ON s.record_id=r.id ORDER BY r.updated_at DESC,r.id'):
+            for row in db.execute('SELECT r.*, COALESCE(s.done,0) AS done FROM records r LEFT JOIN student_state s ON s.user_id=r.user_id AND s.record_id=r.id WHERE r.user_id=? ORDER BY r.updated_at DESC,r.id', (user_id,)):
                 records.append(dict(json.loads(row['data']), version=row['version'], updatedAt=row['updated_at'], done=bool(row['done'])))
-            return {'courses': [dict(r) for r in db.execute('SELECT * FROM courses ORDER BY name')],
-                    'collections': [dict(json.loads(r['data']), courseId=r['course_id']) for r in db.execute('SELECT * FROM course_sync')],
+            return {'courses': [dict(r) for r in db.execute('SELECT id, name FROM courses WHERE user_id=? ORDER BY name', (user_id,))],
+                    'collections': [dict(json.loads(r['data']), courseId=r['course_id']) for r in db.execute('SELECT * FROM course_sync WHERE user_id=?', (user_id,))],
                     'materials': [r for r in records if r['kind'] == 'material'],
                     'deadlines': [r for r in records if r['kind'] == 'deadline'],
                     'schedules': [r for r in records if r['kind'] == 'schedule']}
 
-    def set_done(self, record_id, done):
+    def set_done(self, user_id, record_id, done):
         with closing(self.connect()) as db, db:
-            row = db.execute("SELECT id FROM records WHERE id=? AND kind='deadline'", (record_id,)).fetchone()
+            row = db.execute("SELECT id FROM records WHERE user_id=? AND id=? AND kind='deadline'", (user_id, record_id)).fetchone()
             if not row:
                 raise KeyError('截止项不存在')
-            db.execute('INSERT INTO student_state VALUES (?,?) ON CONFLICT(record_id) DO UPDATE SET done=excluded.done', (record_id, int(done)))
+            db.execute('INSERT INTO student_state VALUES (?,?,?) ON CONFLICT(user_id, record_id) DO UPDATE SET done=excluded.done', (user_id, record_id, int(done)))
         return {'id': record_id, 'done': done}
 
-    def history(self, record_id):
+    def history(self, user_id, record_id):
         with closing(self.connect()) as db:
             return [dict(version=r['version'], recordedAt=r['recorded_at'], record=json.loads(r['data']))
-                    for r in db.execute('SELECT * FROM history WHERE record_id=? ORDER BY version DESC', (record_id,))]
+                    for r in db.execute('SELECT * FROM history WHERE user_id=? AND record_id=? ORDER BY version DESC', (user_id, record_id))]

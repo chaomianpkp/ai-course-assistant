@@ -21,7 +21,7 @@ def selected_modalities(cues, requested=None):
     return sorted(set(requested))
 
 
-def combined_replay(db, body):
+def combined_replay(db, body, user_id):
     if not isinstance(body, dict):
         raise ValidationError('请选择要合并的回放')
     selected = body.get('replayIds')
@@ -29,11 +29,11 @@ def combined_replay(db, body):
             not re.fullmatch(r'[0-9a-f]{24}', value) for value in selected) or len(set(selected)) < 2):
         raise ValidationError('合并需要至少两条不同的已保存回放')
     course = text(body, 'courseId', 80)
-    if not db.execute('SELECT 1 FROM courses WHERE id=?', (course,)).fetchone():
+    if not db.execute('SELECT 1 FROM courses WHERE user_id=? AND id=?', (user_id, course)).fetchone():
         raise ValidationError('请选择合并结果的所属课程')
 
     def read(replay_id):
-        row = db.execute('SELECT data FROM replays WHERE id=?', (replay_id,)).fetchone()
+        row = db.execute('SELECT data FROM replays WHERE user_id=? AND id=?', (user_id, replay_id)).fetchone()
         if row is None:
             raise KeyError('选中的原始回放不存在')
         return json.loads(row[0])
