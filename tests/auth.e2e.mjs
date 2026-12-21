@@ -1,3 +1,4 @@
+import { checkHomework } from './homework-flow.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -167,6 +168,7 @@ try {
     await page.screenshot({ path: path.join(root, 'test-results/dashboard-account-768.png'), fullPage: true })
   })
 
+  await checkHomework(browser, base, check)
   await check('no browser exceptions', async () => assert.deepEqual(errors, []))
   await writeFile(path.join(root, 'test-results/auth-e2e-report.json'), JSON.stringify({ browser: await browser.version(), checks, passed: checks.length, errors }, null, 2))
 } catch (error) {
