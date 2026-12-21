@@ -8,7 +8,7 @@ import re
 import threading
 import uuid
 
-from server.domain import ValidationError
+from server.domain import ConflictError, ValidationError
 from server.replay_sources import combined_replay, cue_modality, selected_modalities
 from server.subtitles import parse_replay
 from server.summarizers import GenerationError, validate_summary
@@ -16,10 +16,6 @@ from server.summarizers import GenerationError, validate_summary
 
 def now():
     return datetime.now(timezone.utc).isoformat()
-
-
-class ConflictError(Exception):
-    pass
 
 
 class QueueFullError(Exception):

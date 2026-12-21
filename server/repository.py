@@ -3,7 +3,10 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import json
+import secrets
 import sqlite3
+
+from server.domain import ConflictError, ValidationError, parse_homework, text
 
 # Every table that holds one student's course data, keyed by user_id.
 ACCOUNT_TABLES = ('courses', 'records', 'history', 'student_state', 'course_sync', 'imports',
@@ -79,7 +82,6 @@ class CourseRepository:
         return db
 
     def create_course(self, user_id, body):
-        from server.domain import ValidationError, text
         import re
         if not isinstance(body, dict):
             raise ValidationError('课程必须为 JSON 对象')
@@ -93,6 +95,59 @@ class CourseRepository:
             db.execute('INSERT OR IGNORE INTO courses VALUES (?,?,?)', (user_id, course['id'], course['name']))
         return course
 
+    @staticmethod
+    def _save_record(db, user_id, record, old, now):
+        """Write the current record and its snapshot in the caller's transaction."""
+        encoded = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        if old and old['data'] == encoded:
+            return 'unchanged', old['version']
+        version = old['version'] + 1 if old else 1
+        if old:
+            db.execute('UPDATE records SET data=?, version=?, updated_at=? WHERE user_id=? AND id=?',
+                       (encoded, version, now, user_id, record['id']))
+        else:
+            db.execute('INSERT INTO records VALUES (?,?,?,?,?,?,?)',
+                       (user_id, record['id'], record['courseId'], record['kind'], encoded, version, now))
+        db.execute('INSERT INTO history VALUES (?,?,?,?,?)', (user_id, record['id'], version, encoded, now))
+        return ('updated' if old else 'inserted'), version
+
+    def save_homework(self, user_id, body, record_id=None):
+        record = parse_homework(body)
+        course_id = record['courseId']
+        due = datetime.fromisoformat(record['due'])
+        with closing(self.connect()) as db, db:
+            # Serialize the version and duplicate checks with the write, including across tabs.
+            db.execute('BEGIN IMMEDIATE')
+            old = None
+            previous = None
+            if record_id is not None:
+                base = body.get('baseVersion')
+                if type(base) is not int or base < 1:
+                    raise ValidationError('编辑需要提供有效的原版本号')
+                old = db.execute("SELECT * FROM records WHERE user_id=? AND id=? AND kind='deadline'",
+                                 (user_id, record_id)).fetchone()
+                previous = json.loads(old['data']) if old else None
+                if not previous or not previous.get('manual'):
+                    raise KeyError('个人作业不存在')
+                if old['course_id'] != course_id:
+                    raise ValidationError('不能更改作业所属课程')
+                if old['version'] != base:
+                    raise ConflictError('作业已有新版本，请刷新后重新核对')
+            elif not db.execute('SELECT 1 FROM courses WHERE user_id=? AND id=?', (user_id, course_id)).fetchone():
+                raise KeyError('课程不存在，请先创建或导入课程')
+
+            record['id'] = record_id or secrets.token_hex(12)
+            # A later import may match this deadline. It must not block edits to personal notes.
+            if not previous or previous['title'] != record['title'] or datetime.fromisoformat(previous['due']) != due:
+                rows = db.execute("SELECT data FROM records WHERE user_id=? AND course_id=? AND kind='deadline' AND id<>?",
+                                  (user_id, course_id, record['id']))
+                for row in rows:
+                    other = json.loads(row['data'])
+                    if other['title'] == record['title'] and datetime.fromisoformat(other['due']) == due:
+                        raise ConflictError('本课程已有同名且截止时间相同的作业，请核对截止清单')
+            _, version = self._save_record(db, user_id, record, old, datetime.now(timezone.utc).isoformat())
+            return {'id': record['id'], 'version': version}
+
     def save_import(self, user_id, bundle):
         now = datetime.now(timezone.utc).isoformat()
         counts = {'inserted': 0, 'updated': 0, 'unchanged': 0}
@@ -100,16 +155,9 @@ class CourseRepository:
             db.execute('INSERT INTO courses VALUES (?,?,?) ON CONFLICT(user_id, id) DO UPDATE SET name=excluded.name',
                        (user_id, bundle.course['id'], bundle.course['name']))
             for record in bundle.records:
-                encoded = json.dumps(record, ensure_ascii=False, sort_keys=True)
                 old = db.execute('SELECT * FROM records WHERE user_id=? AND id=?', (user_id, record['id'])).fetchone()
-                if old and old['data'] == encoded:
-                    counts['unchanged'] += 1
-                    continue
-                version = old['version'] + 1 if old else 1
-                counts['updated' if old else 'inserted'] += 1
-                db.execute('INSERT INTO records VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id, id) DO UPDATE SET data=excluded.data, version=excluded.version, updated_at=excluded.updated_at',
-                           (user_id, record['id'], record['courseId'], record['kind'], encoded, version, now))
-                db.execute('INSERT INTO history VALUES (?,?,?,?,?)', (user_id, record['id'], version, encoded, now))
+                change, _ = self._save_record(db, user_id, record, old, now)
+                counts[change] += 1
             if bundle.collection is not None:
                 db.execute('INSERT INTO course_sync VALUES (?,?,?) ON CONFLICT(user_id, course_id) DO UPDATE SET data=excluded.data', (user_id, bundle.course['id'], json.dumps(bundle.collection, ensure_ascii=False,sort_keys=True)))
             db.execute('INSERT INTO imports(user_id, created_at, summary) VALUES (?,?,?)', (user_id, now, json.dumps(counts)))
