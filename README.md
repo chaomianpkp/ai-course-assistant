@@ -53,6 +53,8 @@ npm start
 4. 点击时间引用定位带时间的文字，可编辑摘要并保存新版本，查看旧版本或导出包含原文引用的 JSON。切换课程或确认导入其他回放前，请先保存或取消编辑。
 5. 在知识点旁边点击“确认成学习任务”。每讲最多一条任务，保留确认版本的来源快照；在看板勾选后刷新仍保留。从看板可以打开确认时的那条回放。
 
+在看板「截止清单」点「添加作业」，选课或新建课程。可直接填写，也可粘贴逐行带标签的通知，点「按通知重新填写」。检查原文和北京时间，预览后确认保存。个人作业可以更新、查看变更历史和同课资料。教学网导入项保留来源。提醒只在看板显示，勾选只记录个人进度。[作业说明与通知格式](docs/features.md#个人作业与截止提醒)
+
 「导入一讲视频」只接收视频并在本页转成字幕。已经入库的画面回放仍可在详情里选择画面、字幕或两者。新的画面取样不再从导入页进行。预览并确认后，仍可在详情单独选择本次生成使用的来源，并可选一份课件。
 
 在「已保存回放」勾选多条记录，选择结果所属课程并点击「合并所选回放」。打开合并记录后点击「生成摘要」。AI 综合所选来源去重，画面知识点就地展示可放大的原图，各条引用保留原回放和时间。确认任务后可在看板复核配图。涉及画面时需配置支持多图输入的模型。`npm run test:e2e` 自带 8 秒合成视频，可离线验证模拟模型流程。
@@ -130,11 +132,12 @@ python tools/backup.py
 | 生成 | `server/replays.py`、`server/summarizers.py`、`server/ai_settings.py` | 回放任务队列、摘录或模型适配器、模型配置 |
 | 调用 | `server/app.py`、`server/auth.py` | 本机 API、来源校验、账号与会话、静态页面 |
 | 前端 | `src/views/DashboardView.vue`、`MaterialsView.vue`、`ReplayView.vue`、`src/components/ReplayImport.vue` | 看板、资料、回放与字幕导入 |
+| 前端 | `src/components/DeadlineList.vue`、`HomeworkEditor.vue`、`src/utils/homework.js` | 看板截止清单、个人作业确认与提醒 |
 | 前端 | `src/views/LoginView.vue` | 注册、登录；未登录时不加载课程数据 |
-| 前端 | （当前导航不进入） | 作业、备考、演示页和 `/test/hello` 不再作为页面路由 |
+| 前端 | （当前导航不进入） | 独立的作业辅导、备考、演示页和 `/test/hello` 不再作为页面路由 |
 | 前端 | `src/views/AISettingsView.vue` | 模型配置、密钥保留或清除、连接测试 |
 | 测试与说明 | `tests/`、`docs/stage3/` | 回归与浏览器测试；接口、验收和演示步骤 |
 
 作业草稿生成和备考生成尚未实现，没有单独目录。教学网代交不在当前产品范围内。
 
-作业、备考、`/demo/dashboard`、`/demo/materials`、`/demo/replay` 和 `/test/hello` 不在导航中，地址栏打开也不会进入合成数据页。
+独立的作业辅导、备考、`/demo/dashboard`、`/demo/materials`、`/demo/replay` 和 `/test/hello` 不在导航中，地址栏打开也不会进入合成数据页。

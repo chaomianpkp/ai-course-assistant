@@ -15,10 +15,10 @@ from urllib.parse import urlsplit, unquote, parse_qs, quote
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.auth import Accounts, AuthError, COOKIE_NAME, session_cookie
-from server.domain import CourseImport, ValidationError
+from server.domain import ConflictError, CourseImport, ValidationError
 from server.material_files import MaterialStore, MAX_COURSE_BYTES
 from server.repository import CourseRepository
-from server.replays import ReplayRepository, ReplayService, ConflictError, QueueFullError
+from server.replays import ReplayRepository, ReplayService, QueueFullError
 from server.subtitles import parse_replay
 from server.summarizers import GenerationError
 from server.ai_settings import AISettings
@@ -382,6 +382,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     return self.json_response(200, settings.probe(body, models=endpoint.endswith('/models')))
                 if endpoint == '/api/courses':
                     return self.json_response(201, repository.create_course(self.user['id'], body))
+                if endpoint == '/api/homework':
+                    return self.json_response(201, repository.save_homework(self.user['id'], body))
                 if endpoint == '/api/replays/preview':
                     replay = parse_replay(body)
                     return self.json_response(200, {'cueCount': len(replay['cues']), 'duration': replay['duration'],
@@ -431,6 +433,9 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 self.require_user()
                 summary_match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/summary', path)
                 body = self.read_body()
+                homework = re.fullmatch(r'/api/homework/([a-f0-9]{24})', path)
+                if homework:
+                    return self.json_response(200, repository.save_homework(self.user['id'], body, homework[1]))
                 if summary_match:
                     if not isinstance(body, dict) or type(body.get('baseVersion')) is not int or body['baseVersion'] < 1:
                         raise ValidationError('编辑需要提供有效的原版本号')

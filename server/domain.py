@@ -11,11 +11,38 @@ class ValidationError(ValueError):
     pass
 
 
+class ConflictError(Exception):
+    pass
+
+
 def text(obj, key, maximum=500, optional=False):
     value = obj.get(key, '')
     if not isinstance(value, str) or (not optional and not value.strip()) or len(value) > maximum:
         raise ValidationError(f'{key} 必须为{maximum}字以内的有效文本')
     return value.strip()
+
+
+def parse_homework(body):
+    """Build a personal deadline without accepting a caller-supplied identity or origin."""
+    if not isinstance(body, dict) or body.get('confirmed') is not True:
+        raise ValidationError('请核对作业信息并确认保存')
+    course_id = text(body, 'courseId', 80)
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', course_id):
+        raise ValidationError('课程编号无效')
+    due = body.get('due')
+    try:
+        if not isinstance(due, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+08:00', due):
+            raise ValueError()
+        datetime.fromisoformat(due)
+    except ValueError:
+        raise ValidationError('请输入有效的北京时间，例如 2026-12-27T23:59:00+08:00') from None
+    source_text = text(body, 'sourceText', 10000, optional=True)
+    return {
+        'kind': 'deadline', 'manual': True, 'courseId': course_id, 'due': due,
+        'title': text(body, 'title', 200), 'submission': text(body, 'submission', 500),
+        'requirements': text(body, 'requirements', 5000), 'sourceText': source_text,
+        'source': {'title': '粘贴通知' if source_text else '个人录入', 'url': '', 'locator': ''},
+    }
 
 
 def source_of(obj):

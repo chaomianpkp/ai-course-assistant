@@ -283,9 +283,9 @@ class AuthApiTests(unittest.TestCase):
         status, job, _ = self.call(f'/api/replays/{created["id"]}/jobs', {'provider': 'ai'}, 'POST', alice)
         self.assertEqual(status, 202)
         empty = self.call('/api/catalog', headers=bob)[1]
-        self.assertEqual(empty.pop('revision'), '0:0')
+        self.assertEqual(empty.pop('revision'), '0:0:0')
         self.assertEqual(empty, {key: [] for key in empty})
-        self.assertEqual(self.call('/api/catalog/revision', headers=bob)[1]['revision'], '0:0')
+        self.assertEqual(self.call('/api/catalog/revision', headers=bob)[1]['revision'], '0:0:0')
         self.assertEqual(self.call('/api/replays', headers=bob)[1]['replays'], [])
         denied = [(f'/api/replays/{created["id"]}', None, 'GET'), (f'/api/jobs/{job["id"]}', None, 'GET'),
                   (f'/api/deadlines/{deadline}', {'done': False}, 'PATCH'),

@@ -115,7 +115,8 @@ test('timetable parses explicit class hours and excludes office hours',()=>{
 });
 
 import {parseGrid, combineSchedules} from '../src/utils/timetable.js';
-import {finished, deadlineLabel} from '../src/utils/deadlines.js';
+import {deadlineStatus} from '../src/utils/homework.js';
+import {finished} from '../src/utils/deadlines.js';
 
 test('unique activity status without scores, duplicate titles and date-only conflicts', () => {
   const row='<div class="sortable_item_row"><div class="gradable"><a>任务</a><span class="activityType">到期日期：2026-12-18</span></div><div class="activity"><span class="activityType">已评分</span></div><span>89</span></div>';
@@ -129,7 +130,7 @@ test('unique activity status without scores, duplicate titles and date-only conf
   assert.equal(due.conflict,true);
   assert.equal(parser.resolveDue({text:''},items[0].detail,2026).due,null);
   assert.ok(finished({submissionStatus:'graded'}));
-  assert.equal(deadlineLabel({submissionStatus:'graded',due:due.due},Date.parse(due.due)+1),'已评分');
+  assert.equal(deadlineStatus({submissionStatus:'graded',due:due.due},Date.parse(due.due)+1).label,'已评分');
 });
 
 test('portal periods merge and take priority over course details',()=>{

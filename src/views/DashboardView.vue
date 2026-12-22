@@ -1,22 +1,19 @@
 <script setup>
+import DeadlineList from '../components/DeadlineList.vue'
 import ScheduleImport from '../components/ScheduleImport.vue'
 import { combineSchedules } from '../utils/timetable'
-import { submitted, finished, deadlineLabel } from '../utils/deadlines'
-const now = ref(Date.now())
-const clockTimer = setInterval(() => { now.value=Date.now() }, 30000)
-onUnmounted(()=>clearInterval(clockTimer))
+import { finished } from '../utils/deadlines'
 import EvidenceImages from '../components/EvidenceImages.vue'
-import { computed, ref, onUnmounted } from 'vue'
+import { computed, ref } from 'vue'
 import { useCourseStore } from '../composables/useCourseStore'
 import { usePlatform } from '../composables/usePlatform'
 import { useRouter } from '../router'
 
-const { data, load, setDone, setTaskDone } = useCourseStore()
+const { data, load, setTaskDone } = useCourseStore()
 const { state } = usePlatform()
 const { push } = useRouter()
 const error = ref('')
 const saving = ref([])
-const filter = ref('pending')
 const taskFilter = ref('pending')
 const courseName = (id) => data.courses.find((c) => c.id === id)?.name || id
 const matches = (item) => state.courseId === 'all' || item.courseId === state.courseId
@@ -40,15 +37,6 @@ const assignments = computed(() => {
   return [...known, ...undated]
 })
 const pending = computed(() => assignments.value.filter(d=>!finished(d)).length)
-const groups = computed(() => {
-  const rows = assignments.value.filter(d=>filter.value==='all' || finished(d)===(filter.value==='done'))
-  const dated = rows.filter(d=>d.due).sort((a,b)=>Date.parse(a.due)-Date.parse(b.due))
-  return [
-    {name:'即将截止',rows:dated.filter(d=>Date.parse(d.due)>=now.value)},
-    {name:'截止待确认',rows:rows.filter(d=>!d.due)},
-    {name:'历史截止',rows:dated.filter(d=>Date.parse(d.due)<now.value).reverse()},
-  ].filter(group=>group.rows.length)
-})
 const tasks = computed(() => data.tasks.filter(matches).filter(t => taskFilter.value === 'all' || (taskFilter.value === 'done' ? t.done : !t.done)))
 const pendingTasks = computed(() => data.tasks.filter(matches).filter(t => !t.done).length)
 async function changeTask(item, done) {
@@ -58,14 +46,6 @@ async function changeTask(item, done) {
   catch (e) { error.value = e.message }
   finally { saving.value = saving.value.filter(id => id !== item.id) }
 }
-async function change(item, done) {
-  saving.value.push(item.id)
-  error.value = ''
-  try { await setDone(item.id, done) }
-  catch (e) { error.value = e.message }
-  finally { saving.value = saving.value.filter((id) => id !== item.id) }
-}
-const format = (due) => new Date(due).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 const clock = value => {
   const secs = Math.floor(value)
   return [Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60].map(n => String(n).padStart(2, '0')).join(':')
@@ -84,30 +64,7 @@ const sourceSummary = chapter => {
     <div class="stats"><article><strong>{{ data.courses.length }}</strong><span>已导入课程</span></article><article><strong>{{ materials.length }}</strong><span>当前课程资料</span></article><article><strong>{{ pending + pendingTasks }}</strong><span>待办作业与学习任务</span></article></div>
     <div class="actions"><button class="primary" @click="push('/materials')">添加或查找资料</button><button class="ghost" @click="push('/replay')">整理课程回放</button><button class="ghost" :disabled="data.loading" @click="load">刷新课程数据</button></div>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
-    <div class="section-title"><h2>截止清单</h2><select v-model="filter" aria-label="按完成状态筛选"><option value="pending">待完成</option><option value="done">已完成</option><option value="all">全部</option></select></div>
-    <p v-if="!groups.length" class="empty">{{ data.loading ? '正在读取…' : '没有符合筛选条件的作业。' }}</p>
-    <details v-for="group in groups" :key="filter+group.name" class="deadline-group"
-      :open="group.name!=='历史截止' || filter!=='pending'">
-      <summary>{{ group.name }} · {{ group.rows.length }} 项</summary>
-      <div class="stack">
-        <article v-for="item in group.rows" :key="item.id" class="task" :class="{done: finished(item)}">
-          <input v-if="item.due" type="checkbox" :checked="finished(item)" :disabled="submitted(item)||saving.includes(item.id)"
-            :aria-label="'标记完成：'+item.title" @change="change(item, $event.target.checked)" />
-          <div>
-            <span class="badge" :class="!finished(item) && Date.parse(item.due)-now<259200000 ? 'alert':'pine'">{{ deadlineLabel(item,now) }}</span>
-            <h3>{{item.title}}</h3>
-            <p>{{ courseName(item.courseId) }} · {{ item.due ? format(item.due)+'（北京时间）' : item.dueInfo?.activityDay || '时间待确认' }}</p>
-            <p v-if="item.dueInfo?.note" class="note" :class="{block:item.dueInfo.conflict}">{{item.dueInfo.note}}</p>
-            <details v-if="item.dueInfo?.evidence?.length || item.dueInfo?.activityDay">
-              <summary>查看截止依据</summary>
-              <p v-for="(v,i) in item.dueInfo.evidence" :key="i" class="meta">{{v.source}} · {{v.text}}</p>
-              <p v-if="item.dueInfo.activityDay" class="meta">成绩页日期 · {{item.dueInfo.activityDay}}</p>
-            </details>
-            <a class="cite" :href="item.source.url" target="_blank" rel="noopener noreferrer">核对原始要求 ↗</a>
-          </div>
-        </article>
-      </div>
-    </details>
+    <DeadlineList :assignments="assignments" />
     <section aria-label="回放学习任务">
       <div class="section-title"><h2>回放学习任务</h2><select v-model="taskFilter" aria-label="筛选学习任务"><option value="pending">待完成</option><option value="done">已完成</option><option value="all">全部</option></select></div>
       <div class="stack"><article v-for="item in tasks" :key="item.id" class="task" :class="{ done: item.done }">
@@ -133,8 +90,3 @@ const sourceSummary = chapter => {
     <div class="stack"><article v-for="item in materials.slice(0, 5)" :key="item.id" class="material"><span class="badge">{{ courseName(item.courseId) }}</span><h3>{{ item.title }}</h3><p class="meta">{{ item.source.title }} · {{ item.category }} · 版本 {{ item.version }}</p></article></div>
   </main>
 </template>
-
-<style scoped>
-.deadline-group {margin:14px 0}
-.deadline-group > summary {cursor:pointer;font-weight:600;padding:8px 0;color:var(--color-muted)}
-</style>
