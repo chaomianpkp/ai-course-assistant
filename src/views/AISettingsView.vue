@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { request } from '../composables/useCourseStore'
+import { request, useCourseStore } from '../composables/useCourseStore'
 import { useRouter } from '../router'
 
 const { push } = useRouter()
@@ -18,8 +18,61 @@ const endpoint = computed(() => {
   return value ? value.endsWith('/chat/completions') ? value : `${value}/chat/completions` : ''
 })
 
+const { data } = useCourseStore()
+const names = { codex:'Codex', claude:'Claude Code', 'claude-cogai':'Claude Code · cogai', api:'自定义 API' }
+const claude = ref('claude')
+const verified = ref({})
+const editor = ref('')
+const removing = ref('')
+const directory = ref('')
+function manage(id, remove = false) {
+  error.value = message.value = ''
+  editor.value = remove ? '' : id
+  removing.value = remove ? id : ''
+  directory.value = settings.value.directories?.[id] || '~/.' + id
+}
+const apiForm = ref(null)
+const guide = ref(null)
+function showGuide() {
+  guide.value.open = true
+  guide.value.scrollIntoView({behavior:'smooth'})
+}
+const cards = computed(() => ['codex', claude.value, 'api'])
+const configured = id => settings.value?.configured.includes(id)
+const count = computed(() => [configured('codex'), configured('claude') || configured('claude-cogai'), configured('api')].filter(Boolean).length)
+async function choose(provider, action) {
+  if (busy.value || !settings.value) return
+  busy.value = provider
+  error.value = message.value = ''
+  try {
+    const result = await request('/api/settings/ai', {method:'POST', body:JSON.stringify({
+      provider, action, revision:settings.value.revision,
+      ...(action === 'configure' ? {directory:directory.value.trim()} : {}),
+      ...(action === 'unlink' ? {confirmed:removing.value === provider} : {})
+    })})
+    settings.value = result
+    editor.value = removing.value = ''
+    if (action === 'unlink') {
+      delete verified.value[provider]
+      message.value = '已解除 ' + names[provider] + ' 的课迹配置，本机登录已保留。'
+      return
+    }
+    verified.value[provider] = true
+    if (action === 'configure') {
+      message.value = names[provider] + ' 已验证登录并保存配置。'
+      return
+    }
+    message.value = action !== 'select' ? names[provider] + ' 登录验证通过。' : '当前服务已切换为 ' + names[provider] + '，新任务将使用该服务。'
+  } catch (e) {
+    if (provider !== 'api' && !editor.value && !removing.value) verified.value[provider] = false
+    error.value = e.message
+  } finally { busy.value = '' }
+}
 function apply(value) {
   settings.value = value
+  editor.value = removing.value = ''
+  claude.value = value.active?.startsWith('claude') ? value.active : value.configured.includes('claude-cogai') ? 'claude-cogai' : 'claude'
+  verified.value = {}
   Object.assign(form, { baseUrl: value.baseUrl, model: value.model, timeout: value.timeout, jsonMode: value.jsonMode, apiKey: '' })
   models.value = []
   test.value = null
@@ -44,7 +97,7 @@ async function run(action) {
       message.value = `已读取 ${models.value.length} 个模型 ID。请选择支持文本对话的模型，再测试摘要能力。`
     } else {
       apply(await request('/api/settings/ai', { method: 'POST', body: JSON.stringify(body) }))
-      message.value = action === 'disable' ? 'AI 已停用，本机保存的密钥已清除。整理知识点需要重新配置模型。' : action === 'environment' ? '已恢复后端环境配置。' : '设置已保存并立即生效。可前往回放整理选择 AI 摘要。'
+      message.value = action === 'disable' ? '自定义 API 已停用，本机保存的密钥已清除。' : action === 'environment' ? '已恢复后端环境配置。' : '设置已保存并立即生效。可前往回放整理选择 AI 摘要。'
     }
   } catch (e) { error.value = e.message }
   finally { busy.value = '' }
@@ -55,18 +108,72 @@ onMounted(reload)
 <template>
   <main class="page ai-settings-page">
     <h1>AI 服务设置</h1>
-    <p><a class="cite" href="/guide/replay" @click.prevent="push('/guide/replay')">多模态使用教程与有声示例 →</a></p>
-    <div class="ai-status note" role="status">
-      <strong>{{ settings?.enabled ? 'AI 已配置' : '尚未配置模型' }}</strong>
-      <span>配置来源：{{ sourceLabel }}</span>
-      <span v-if="settings?.enabled">{{ settings.model }} · 连接状态以测试结果为准</span>
+    <div class="summary-line" role="status">
+      <span>当前使用 <strong>{{ settings ? settings.activeLabel || '尚未选择' : '读取中…' }}</strong><span v-if="settings?.active && !settings.activeReady"> · 配置不可用</span></span>
+      <span>已配置 {{ count }} / 3</span>
     </div>
-    <p v-if="error" class="note block" role="alert">{{ error }}</p>
+    <p class="meta">课程助手和回放整理共用当前服务。切换会保留其他配置，正在运行的任务不受影响。</p>
+    <div class="services" v-if="settings">
+      <section v-for="id in cards" :key="id" class="service" :class="{chosen:settings.active === id || (id.startsWith('claude') && settings.active.startsWith('claude'))}" :aria-label="names[id]">
+        <div class="service-head">
+          <h2>{{ id.startsWith('claude') ? 'Claude Code' : names[id] }}</h2>
+          <span v-if="settings.active === id || (id.startsWith('claude') && settings.active.startsWith('claude'))" class="current">✓ 当前使用{{ settings.active !== id ? (settings.active === 'claude' ? ' · 默认' : ' · cogai') : '' }}</span>
+        </div>
+        <div class="status-line" :class="{ready:configured(id), failed:verified[id] === false}">
+          {{ verified[id] === false ? '登录验证失败' : verified[id] && id !== 'api' ? '已验证登录' : configured(id) ? '已配置' : '未配置' }}
+        </div>
+        <p v-if="id === 'api'" class="meta">{{ settings.model || 'OpenAI 兼容接口' }}</p>
+        <template v-else>
+          <label v-if="id.startsWith('claude') && settings.localOwner" class="meta">账号
+            <select v-model="claude" :disabled="!!busy" aria-label="Claude 账号" @change="editor=removing=''">
+              <option value="claude">默认{{ configured('claude') ? ' · 已配置' : '' }}</option>
+              <option value="claude-cogai">cogai{{ configured('claude-cogai') ? ' · 已配置' : '' }}</option>
+            </select>
+          </label>
+          <code v-if="configured(id)" class="directory">{{ settings.directories?.[id] || '使用本机指定目录' }}</code>
+          <p v-else class="meta">关联已登录的本机客户端</p>
+        </template>
+        <form v-if="editor === id" class="profile-form" @submit.prevent="choose(id,'configure')">
+          <label>配置目录<input v-model="directory" required maxlength="512" autocomplete="off" spellcheck="false" :disabled="!!busy" /></label>
+          <p class="meta">使用主目录下的 {{ id === 'codex' ? '~/.codex' : '~/.claude' }} 或带账号后缀的目录。无需填写密码或密钥。</p>
+          <p v-if="configured(id)" class="meta">保存后将断开此账号的旧助手会话。</p>
+          <div class="service-actions">
+            <button class="primary" :disabled="!!busy || !directory.trim()">{{ busy === id ? '验证中…' : '验证并保存' }}</button>
+            <button type="button" class="ghost" :disabled="!!busy" @click="editor='';error=''">取消</button>
+          </div>
+        </form>
+        <div v-else-if="removing === id" class="profile-form">
+          <strong>解除 {{ names[id] }} 的配置？</strong>
+          <p class="meta">将断开对应的课迹助手会话，保留本机目录和客户端登录。{{ settings.active === id ? '解除后需重新选择当前服务。' : '' }}</p>
+          <div class="service-actions">
+            <button class="ghost danger" :disabled="!!busy" @click="choose(id,'unlink')">确认解除</button>
+            <button class="ghost" :disabled="!!busy" @click="removing='';error=''">取消</button>
+          </div>
+        </div>
+        <div v-else class="service-actions">
+          <button v-if="id === 'api'" class="ghost" @click="apiForm?.scrollIntoView({behavior:'smooth'})">{{ configured(id) ? '编辑配置' : '配置 API' }}</button>
+          <template v-else>
+            <button class="ghost" :disabled="!!busy" @click="settings.localOwner ? manage(id) : showGuide()">{{ configured(id) ? '修改配置' : '配置' }}</button>
+            <button v-if="configured(id)" class="ghost" :disabled="!!busy" @click="choose(id,'verify')">{{ busy === id ? '验证中…' : '验证登录' }}</button>
+          </template>
+          <button v-if="configured(id) && settings.active !== id" class="primary" :disabled="!!busy" @click="choose(id,'select')">设为当前</button>
+          <button v-if="id !== 'api' && configured(id)" class="unlink" :disabled="!!busy" @click="manage(id,true)">解除配置</button>
+        </div>
+        <p v-if="error && (editor === id || removing === id)" class="note block" role="alert">{{ error }}</p>
+      </section>
+    </div>
+    <details ref="guide" class="local-guide">
+      <summary>本机账号与数据范围</summary>
+      <p>Codex 和 Claude Code 使用本机登录，支持课程助手和回放字幕。整份课件与视频画面整理需支持对应输入的自定义 API。</p>
+      <p v-if="!settings?.localOwner">首次使用时，在数据库同目录的 agent-local.json 指定本机所有者，再重新载入设置。当前账号配置示例 <code>{{ JSON.stringify({userId:data.user?.id}) }}</code></p>
+      <p>课迹不会复制登录凭据。提问和检索出的课程材料会发送给所选模型。切换后请结束旧助手会话，再重新连接。</p>
+    </details>
+    <p v-if="error && !editor && !removing" class="note block" role="alert">{{ error }}</p>
     <p v-if="message" class="note" role="status">{{ message }}</p>
 
     <div class="ai-settings-layout">
-      <section class="card ai-connection" aria-label="模型连接配置">
-        <div class="section-title"><h2>连接模型</h2><span class="meta">OpenAI 兼容 Chat Completions</span></div>
+      <section ref="apiForm" class="card ai-connection" aria-label="模型连接配置">
+        <div class="section-title"><h2>自定义 API</h2><span class="meta">{{ sourceLabel }} · {{ settings?.enabled ? 'AI 已配置' : '未配置' }}</span></div>
         <form @submit.prevent="run('save')" autocomplete="off">
           <fieldset :disabled="!!busy || !settings" @input="edited" @change="edited">
             <label>API 地址
@@ -106,10 +213,10 @@ onMounted(reload)
           <p v-for="citation in test.sample.citations" :key="citation.id" class="meta">测试原文：{{ citation.text }}</p>
         </div>
         <div class="ai-storage">
-          <p class="meta">密钥以明文保存在本机。共享电脑请使用服务端环境变量。</p>
+          <p class="meta">API 设置由本机服务共享，密钥以明文保存在本机。请仅在个人电脑上使用。</p>
           <div class="actions">
             <button class="ghost" :disabled="!!busy" @click="reload">重新载入设置</button>
-            <button v-if="settings?.enabled || settings?.source === 'invalid'" class="ghost" :disabled="!!busy" @click="run('disable')">停用 AI 并清除本机配置</button>
+            <button v-if="settings?.enabled || settings?.source === 'invalid'" class="ghost" :disabled="!!busy" @click="run('disable')">停用并清除自定义 API</button>
             <button v-if="settings?.hasEnvironment && settings.source !== 'environment'" class="ghost" :disabled="!!busy" @click="run('environment')">改用后端环境变量</button>
           </div>
           <p class="meta">设置修改只影响新任务；已经提交的生成任务会用提交时的配置完成。</p>
@@ -117,7 +224,8 @@ onMounted(reload)
       </section>
 
       <aside class="card ai-help" aria-label="AI 使用教程">
-        <h2>快速开始</h2>
+        <h2>自定义 API 使用说明</h2>
+        <a class="cite" href="/guide/replay" @click.prevent="push('/guide/replay')">多模态使用教程与有声示例 →</a>
         <ol>
           <li>填写服务地址、密钥和模型 ID。</li>
           <li>测试连接，核对示例摘要后保存。</li>
@@ -143,3 +251,30 @@ onMounted(reload)
     </div>
   </main>
 </template>
+
+<style scoped>
+.summary-line,.service-head,.service-actions { display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap }
+.summary-line { color:#285d51;margin:22px 0 8px }
+.summary-line strong { font-size:20px;margin-left:8px }
+.services { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:22px 0 14px }
+.service { display:flex;flex-direction:column;gap:14px;border:1px solid var(--color-line);border-radius:16px;padding:20px;background:white;overflow-wrap:anywhere }
+.service.chosen { border-color:#287963;background:#f2faf6;box-shadow:inset 0 0 0 1px #287963 }
+.service h2 { margin:0;font-size:19px }
+.current { color:white;background:#195d4e;border-radius:20px;font-size:12px;padding:4px 9px }
+.status-line { color:#646e72;font-size:14px }
+.status-line:before { content:'';display:inline-block;background:currentColor;width:8px;height:8px;border-radius:50%;margin-right:7px }
+.ready { color:#17644a }
+.failed { color:#a74922 }
+.service-actions { margin-top:auto;justify-content:flex-start }
+.service-actions button { font-size:14px;padding:8px 12px }
+.directory { font-size:14px;color:#355b52;overflow-wrap:anywhere }
+.profile-form { display:grid;gap:12px;min-width:0 }
+.profile-form input { display:block;width:100%;min-width:0;padding:10px;border-radius:8px;border:1px solid #adc3ba;margin-top:6px;font:inherit }
+.service-actions .unlink,.service-actions .danger { color:#a33a2d }
+.service-actions .unlink { padding:8px 2px;background:transparent;border:0 }
+.service .meta { margin:0 }
+.service select { max-width:100%;display:block;margin-top:4px;font:inherit }
+.local-guide { overflow-wrap:anywhere;margin:16px 0;color:var(--color-muted);font-size:14px }
+.local-guide summary { cursor:pointer;color:#195d4e }
+@media(max-width:1000px){.services{grid-template-columns:1fr}.service{gap:9px;padding:15px}}
+</style>

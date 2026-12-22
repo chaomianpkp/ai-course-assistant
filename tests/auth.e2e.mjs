@@ -1,3 +1,4 @@
+import { checkAgent } from './agent-flow.mjs'
 import { checkHomework } from './homework-flow.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -169,6 +170,7 @@ try {
   })
 
   await checkHomework(browser, base, check)
+  await checkAgent(browser, base, check)
   await check('no browser exceptions', async () => assert.deepEqual(errors, []))
   await writeFile(path.join(root, 'test-results/auth-e2e-report.json'), JSON.stringify({ browser: await browser.version(), checks, passed: checks.length, errors }, null, 2))
 } catch (error) {

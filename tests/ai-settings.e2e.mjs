@@ -27,6 +27,11 @@ const modelServer = createServer(async (req, res) => {
   if (body?.model === 'simulate-error') { res.writeHead(429).end(JSON.stringify({ error: 'never show provider internals' })); return }
   if (req.url !== '/v1/chat/completions') { res.writeHead(404).end('{}'); return }
   const cues = JSON.parse(body.messages[1].content)
+  if (cues.question) {
+    const value = body.messages.length === 2 ? { tool:'list_courses', args:{} } : { answer:'设置页演示课程 [S1]' }
+    res.end(JSON.stringify({ choices:[{message:{content:JSON.stringify(value)}}] }))
+    return
+  }
   const value = { chapters: [{ title: '需求与验收', summary: `模型归纳：${cues[0].text}`, cueIds: [body.model === 'bad-citation' ? 'invented' : cues[0].id] }] }
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }))
 })
@@ -56,7 +61,38 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   const get = async endpoint => (await (await page.request.get(`${base}${endpoint}`)).json())
   await loginStudent(page, base)
+  const { user } = await get('/api/auth/me')
+  await writeFile(path.join(work, 'agent-local.json'), JSON.stringify({userId:user.id, codex:'~/fake', 'claude-cogai':'~/fake2'}))
   await page.goto(`${base}/settings/ai`)
+  await check('service overview separates configured clients from the current choice', async () => {
+    await page.getByText('已配置 2 / 3').waitFor()
+    await page.getByText('尚未选择').waitFor()
+    assert.equal(await page.locator('.service.chosen').count(), 0)
+    await page.setViewportSize({width:390,height:844})
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
+    await page.setViewportSize({width:1440,height:1100})
+  })
+  await check('native profile editor, cancellation and unlink persist on reload', async () => {
+    const card = page.getByRole('region', {name:'Codex',exact:true})
+    const click = name => card.getByRole('button', {name,exact:true}).click()
+    await click('修改配置')
+    await card.getByLabel('配置目录').fill('~/.ssh')
+    await click('验证并保存')
+    await card.getByRole('alert').waitFor()
+    await click('取消')
+    await click('解除配置')
+    await click('取消')
+    await click('解除配置')
+    await click('确认解除')
+    await page.getByText('已配置 1 / 3').waitFor()
+    await page.reload()
+    await click('配置')
+    assert.equal(await card.getByLabel('配置目录').inputValue(),'~/.codex')
+    await click('取消')
+    const claudeCard = page.getByRole('region',{name:'Claude Code · cogai'})
+    await claudeCard.getByRole('button',{name:'修改配置'}).click()
+    await claudeCard.getByRole('button',{name:'取消'}).click()
+  })
   await check('settings load and optional model discovery with full endpoint', async () => {
     await page.getByLabel('API 地址', { exact: true }).fill(`${modelBase}/chat/completions`)
     await page.getByLabel('API Key', { exact: true }).fill('e2e-fake-key')
@@ -82,7 +118,8 @@ try {
     assert.equal((await get('/api/settings/ai')).baseUrl, modelBase)
     assert.ok(!JSON.stringify(await get('/api/settings/ai')).includes('e2e-fake-key'))
     await page.reload()
-    await page.getByText('AI 已配置', { exact: true }).waitFor()
+    await page.getByText('已配置 2 / 3').waitFor()
+    await page.locator('.service.chosen').getByText('自定义 API').waitFor()
     assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '')
     assert.ok(!(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes('e2e-fake-key'))
     await page.screenshot({ path: path.join(root, 'test-results/ai-settings-desktop.png'), fullPage: true })
@@ -91,6 +128,17 @@ try {
     const srt = await readFile(path.join(root, 'examples/replay-demo.srt'), 'utf8')
     const course = await page.request.post(`${base}/api/courses`, { data: { id: 'ai-demo', name: '设置页演示课程' } })
     assert.equal(course.status(), 201)
+    await page.reload()
+    await page.getByRole('button', { name:/课程助手/ }).click()
+    const panel = page.getByRole('complementary',{ name:'课程助手' })
+    await panel.getByLabel('授权课程').selectOption('ai-demo')
+    await panel.getByRole('button',{name:'一键连接 自定义 API'}).click()
+    await panel.getByLabel('提问',{exact:true}).fill('课程叫什么？')
+    await panel.getByRole('button',{name:'发送',exact:true}).click()
+    await panel.getByText('设置页演示课程 [S1]',{exact:true}).waitFor({timeout:8000})
+    await panel.getByRole('button',{name:'结束会话'}).click()
+    await panel.getByRole('button',{name:'确认清空'}).click()
+    await panel.getByRole('button',{name:'收起'}).click()
     const imported = await page.request.post(`${base}/api/replays`, { data: {
       courseId: 'ai-demo', title: '需求、设计与测试的可追溯关系（合成示例）', filename: 'replay-demo.srt', content: srt,
     } })
@@ -131,8 +179,8 @@ try {
     assert.equal((await get('/api/settings/ai')).model, 'simulate-error')
   })
   await check('disable clears saved key and restores offline-only choice', async () => {
-    await page.getByRole('button', { name: '停用 AI 并清除本机配置', exact: true }).click()
-    await page.getByText('AI 已停用，本机保存的密钥已清除', { exact: false }).waitFor()
+    await page.getByRole('button', { name: '停用并清除自定义 API', exact: true }).click()
+    await page.getByText('自定义 API 已停用，本机保存的密钥已清除', { exact: false }).waitFor()
     assert.ok(!(await readFile(path.join(work, 'ai-config.json'), 'utf8')).includes('e2e-fake-key'))
     // Hold the real detail request until navigation has finished, reproducing the PR race on every runner.
     const detailPath = /\/api\/replays\/[0-9a-f]{24}$/

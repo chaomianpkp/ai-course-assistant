@@ -346,13 +346,15 @@ class ReplayService:
             else:
                 self.providers.pop('ai', None)
 
-    def submit(self, user_id, replay_id, provider, modalities=None, material=None):
+    def submit(self, user_id, replay_id, provider, modalities=None, material=None, *, override=None):
         material = material_choice(material)
         with self.lock:
-            if not isinstance(provider, str) or provider not in self.providers:
+            if not isinstance(provider, str) or (provider not in self.providers and not (override and provider == 'ai')):
                 raise ValidationError('整理知识点必须先配置模型，未配置时不能开始这次整理。')
             replay = self.repository.get(user_id, replay_id)
             modalities = selected_modalities(replay['cues'], modalities)
+            if override and (material or 'frame' in modalities):
+                raise ValidationError('当前客户端支持字幕整理。使用视频画面或整份课件需切换到兼容的自定义 API。')
             if material:
                 if not self.materials:
                     raise ValidationError('课件文件不可用')
@@ -360,7 +362,7 @@ class ReplayService:
             job, created = self.repository.create_job(user_id, replay_id, provider, self.capacity, modalities, material)
             if created:
                 # Pin the provider when accepted; later configuration changes only affect new jobs.
-                self.pool.submit(self._run, job, self.providers[provider])
+                self.pool.submit(self._run, job, override or self.providers[provider])
         return dict(job, duplicate=not created)
 
     def _run(self, job, provider):

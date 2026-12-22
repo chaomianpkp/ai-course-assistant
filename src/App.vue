@@ -1,5 +1,6 @@
 <script setup>
 import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
+import CourseAgent from './components/CourseAgent.vue'
 import DashboardView from './views/DashboardView.vue'
 import MaterialsView from './views/MaterialsView.vue'
 import ReplayView from './views/ReplayView.vue'
@@ -16,7 +17,7 @@ const studentNav = [
   { to: '/', label: '课程看板', hint: '课表、截止、学习任务' },
   { to: '/materials', label: '资料收集', hint: '通知、作业和课件' },
   { to: '/replay', label: '回放整理', hint: '视频、字幕和要点' },
-  { to: '/settings/ai', label: 'AI 服务设置', hint: '连接模型与本地整理' },
+  { to: '/settings/ai', label: 'AI 服务设置', hint: '配置与切换当前服务' },
 ]
 
 const views = {
@@ -124,6 +125,7 @@ async function signOut() {
       <template v-if="data.user">
         <header v-if="!admin" class="topbar">
           <p>2026 秋季学期 · {{ todayLabel }}</p>
+          <CourseAgent :key="data.user.id" />
           <label class="course-select">
             查看课程
             <select v-model="state.courseId" aria-label="按课程筛选" :disabled="activeView?.editingReplay"

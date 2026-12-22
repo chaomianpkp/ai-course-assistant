@@ -15,7 +15,8 @@ const { query, push } = useRouter()
 const selectedId = ref(query.value.id || '')
 const selected = ref(null)
 const modalities = ref([])
-const available = computed(() => [...new Set((selected.value?.cues || []).map(c => c.kind === 'frame' ? 'frame' : 'subtitle'))])
+const available = computed(() => [...new Set((selected.value?.cues || []).map(c => c.kind === 'frame' ? 'frame' : 'subtitle'))]
+  .filter(kind => kind !== 'frame' || !capabilities.value?.textOnly))
 const isVideo = computed(() => modalities.value.includes('frame'))
 const modalityLabel = kind => kind === 'frame' ? '视频画面' : '字幕'
 function versionSources(value) {
@@ -139,7 +140,7 @@ async function generate() {
   busy.value = true
   error.value = message.value = ''
   try {
-    const body = { provider: provider.value, modalities: modalities.value }
+    const body = { provider: provider.value, service:capabilities.value?.active, modalities: modalities.value }
     const file = courseFiles.value.find(item => `${item.recordId}:${item.fileId}` === materialKey.value)
     if (provider.value === 'ai' && file) body.materialFile = { recordId: file.recordId, fileId: file.fileId }
     const job = await request(`/api/replays/${selectedId.value}/jobs`, { method: 'POST', body: JSON.stringify(body) })
@@ -269,6 +270,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
           <p class="meta">这条回放只保存了画面。添加字幕后，可单独整理字幕，也可与画面联合整理。</p>
           <AttachCaptions :key="selected.id" :replay="selected" @open="select" />
         </template>
+        <p v-if="capabilities?.activeLabel" class="meta">当前服务 · {{ capabilities.activeLabel }}<span v-if="capabilities.textOnly"> · 仅整理字幕，画面和整份课件需使用兼容的自定义 API。</span></p>
         <div class="processing-controls">
           <label>整理方式<select v-model="summaryMode" :disabled="checkingCapabilities || busy || inProgress || editing || !aiConfigured" aria-label="整理方式">
             <option v-if="!aiConfigured" value="" disabled>请先配置模型</option>
@@ -278,7 +280,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
             <option v-if="aiConfigured && available.length === 2" value="joint">AI 画面与字幕联合整理</option>
             <option v-if="aiConfigured && !available.includes('subtitle')" disabled value="missing-captions">字幕整理（需先添加字幕）</option>
           </select></label>
-          <label>课件<select v-model="materialKey" :disabled="busy || inProgress || editing || !aiConfigured" aria-label="课件"><option value="">不附带课件</option><option v-for="file in courseFiles" :key="file.fileId" :value="`${file.recordId}:${file.fileId}`">{{ file.label }}{{ file.pageCount ? ` · ${file.pageCount} 页` : '' }}</option></select></label>
+          <label>课件<select v-model="materialKey" :disabled="capabilities?.textOnly || busy || inProgress || editing || !aiConfigured" aria-label="课件"><option value="">不附带课件</option><option v-for="file in courseFiles" :key="file.fileId" :value="`${file.recordId}:${file.fileId}`">{{ file.label }}{{ file.pageCount ? ` · ${file.pageCount} 页` : '' }}</option></select></label>
           <button class="primary" :disabled="!modalities.length || busy || inProgress || editing || !aiConfigured" @click="generate">{{ inProgress ? statusLabel(selected.job.status) + '…' : selected.job?.status === 'failed' ? '重试整理' : result ? '重新生成新版本' : '生成摘要' }}</button>
           <button class="ghost" :disabled="busy || editing" @click="refreshDetail()">刷新结果</button>
         </div>
