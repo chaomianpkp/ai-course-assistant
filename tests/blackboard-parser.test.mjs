@@ -113,3 +113,32 @@ test('timetable parses explicit class hours and excludes office hours',()=>{
  assert.equal(parser.timetable(unknown,url).status,'unrecognized');
  assert.equal(parser.timetable(unknown,url).items.length,0);
 });
+
+import {parseGrid, combineSchedules} from '../src/utils/timetable.js';
+import {finished, deadlineLabel} from '../src/utils/deadlines.js';
+
+test('unique activity status without scores, duplicate titles and date-only conflicts', () => {
+  const row='<div class="sortable_item_row"><div class="gradable"><a>任务</a><span class="activityType">到期日期：2026-12-18</span></div><div class="activity"><span class="activityType">已评分</span></div><span>89</span></div>';
+  const items=[{title:'任务',text:'截止时间：2026 年 12 月 17 日晚 23:59'}];
+  parser.applyActivities(items,parser.activities(doc(row+row)));
+  assert.equal(items[0].detail,undefined);
+  parser.applyActivities(items,parser.activities(doc(row)));
+  assert.deepEqual(items[0].detail,{status:'graded',activityDay:'2026-12-18'});
+  const due=parser.resolveDue(items[0],items[0].detail,2026);
+  assert.equal(due.due,'2026-12-17T23:59:00+08:00');
+  assert.equal(due.conflict,true);
+  assert.equal(parser.resolveDue({text:''},items[0].detail,2026).due,null);
+  assert.ok(finished({submissionStatus:'graded'}));
+  assert.equal(deadlineLabel({submissionStatus:'graded',due:due.due},Date.parse(due.due)+1),'已评分');
+});
+
+test('portal periods merge and take priority over course details',()=>{
+  const course={id:'example',name:'示例(26-27学年第1学期)'};
+  const rows=[3,4].map(n=>[n,'','示例 上课信息：1-16周 每周 教室A','','','','','']);
+  const {items}=parseGrid(rows,[course]);
+  assert.equal(items.length,1);
+  const slot=items[0].slot;
+  assert.deepEqual([slot.weekday,slot.startTime,slot.endTime],[2,'10:10','12:00']);
+  assert.deepEqual(combineSchedules([{...slot,source:{title:'课程信息'}},slot]),[slot]);
+  assert.equal(parseGrid(rows,[course,course]).items.length,0);
+});

@@ -16,7 +16,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.auth import Accounts, AuthError, COOKIE_NAME, session_cookie
 from server.domain import CourseImport, ValidationError
-from server.material_files import MaterialStore
+from server.material_files import MaterialStore, MAX_COURSE_BYTES
 from server.repository import CourseRepository
 from server.replays import ReplayRepository, ReplayService, ConflictError, QueueFullError
 from server.subtitles import parse_replay
@@ -133,9 +133,13 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(200, {'pairingCode': accounts.connector_key(self.session_token())})
             if path == '/api/materials/storage':
                 return self.json_response(200, materials.status(self.user['id']))
+            if path == '/api/catalog/revision':
+                return self.json_response(200, {'revision': repository.revision(self.user['id']), 'userId': self.user['id']})
             if path == '/api/catalog':
                 user = self.user['id']
+                revision = repository.revision(user)
                 catalog = repository.catalog(user)
+                catalog['revision'] = revision
                 materials.attach(user, catalog['materials'])
                 return self.json_response(200, dict(catalog, tasks=replays.tasks(user), replays=replays.list(user)))
             match = re.fullmatch(r'/api/records/([a-f0-9]{24})/files/([a-f0-9]{24})/pages', path)
@@ -352,7 +356,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     return self.json_response(200, materials.set_directory(self.user['id'], self.read_body()))
                 stored = re.fullmatch(r'/api/records/([a-f0-9]{24})/files', endpoint)
                 if stored and self.headers.get_content_type() == 'application/octet-stream':
-                    raw = self.read_payload('application/octet-stream', 200 * 1024 * 1024, extension=True)
+                    raw = self.read_payload('application/octet-stream', MAX_COURSE_BYTES, extension=True)
                     filename = unquote(self.headers.get('X-Keji-Filename', '') or '')
                     source = self.headers.get('X-Keji-Source', '') or ''
                     result = materials.save_bytes(self.user['id'], stored[1], filename, raw, source, self.headers.get('X-Keji-Type', ''))

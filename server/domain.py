@@ -101,6 +101,10 @@ class CourseImport:
                     if not isinstance(origin, dict) or origin.get('provider') != 'pku-blackboard' or origin.get('section') not in ('notices','assignments','courseware','courseinfo'):
                         raise ValidationError('教学网条目来源无效')
                     record['origin'] = {'provider':'pku-blackboard','section':origin['section'],'itemKey':text(origin,'itemKey',100)}
+                if 'submissionStatus' in row:
+                    if kind == 'schedule' or row['submissionStatus'] not in ('pending','inProgress','submitted','graded','unknown'):
+                        raise ValidationError('作业提交状态无效')
+                    record['submissionStatus'] = row['submissionStatus']
                 if 'dueInfo' in row:
                     info = row['dueInfo']
                     if not isinstance(info,dict) or type(info.get('conflict')) is not bool or not isinstance(info.get('evidence'),list) or len(info['evidence']) > 20:
@@ -114,6 +118,13 @@ class CourseImport:
                         except ValueError: raise ValidationError('截止依据缺少有效时区')
                         evidence.append({'due':value,'source':text(candidate,'source',100),'text':text(candidate,'text',500),'inferredYear':bool(candidate.get('inferredYear'))})
                     record['dueInfo']={'due':info.get('due'), 'conflict':info['conflict'],'note':text(info,'note',500,optional=True),'evidence':evidence}
+                    if 'activityDay' in info:
+                        day = text(info, 'activityDay', 10)
+                        try:
+                            datetime.strptime(day, '%Y-%m-%d')
+                        except ValueError:
+                            raise ValidationError('成绩页到期日期无效')
+                        record['dueInfo']['activityDay'] = day
                     if info.get('due') and info['due'] not in [v['due'] for v in evidence]: raise ValidationError('选用的截止不在来源依据内')
                 result.append(record)
         collection = None

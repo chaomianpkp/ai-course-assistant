@@ -202,6 +202,8 @@ try {
   await check('dashboard timetable and deadlines', async () => {
     await page.getByRole('button', { name: '课程看板', exact: false }).click()
     await page.getByRole('heading', { name: /星期四 09:00/ }).waitFor()
+    const past = page.locator('.deadline-group > summary').filter({hasText:'历史截止'})
+    if (await past.count()) await past.click()
     await page.getByRole('heading', { name: '第三阶段演示准备（示例）' }).waitFor()
     await page.getByLabel('筛选学习任务').selectOption('all')
     await page.screenshot({ path: path.join(root, 'test-results/dashboard-desktop.png'), fullPage: true })
