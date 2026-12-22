@@ -1,5 +1,5 @@
 <script setup>
-import { computed, watch, onMounted, ref } from 'vue'
+import { computed, watch, onMounted, onUnmounted, ref } from 'vue'
 import DashboardView from './views/DashboardView.vue'
 import MaterialsView from './views/MaterialsView.vue'
 import ReplayView from './views/ReplayView.vue'
@@ -7,7 +7,7 @@ import AISettingsView from './views/AISettingsView.vue'
 import ReplayGuideView from './views/ReplayGuideView.vue'
 import AdminView from './views/AdminView.vue'
 import LoginView from './views/LoginView.vue'
-import { useCourseStore } from './composables/useCourseStore'
+import { useCourseStore, refreshImports } from './composables/useCourseStore'
 import { usePlatform } from './composables/usePlatform'
 import { formatToday } from './data/catalog'
 import { useRouter } from './router'
@@ -46,7 +46,22 @@ watch([() => data.user, path], ([user, route]) => {
   if (user && !user.isAdmin && route === '/admin') push('/')
 })
 const courses = computed(() => data.courses)
-onMounted(load)
+let syncTimer
+function syncVisible() {
+  if (['/', '/materials'].includes(path.value)) refreshImports()
+}
+onMounted(() => {
+  load()
+  syncTimer = setInterval(syncVisible, 6000)
+  document.addEventListener('visibilitychange', syncVisible)
+  window.addEventListener('focus', syncVisible)
+})
+onUnmounted(() => {
+  clearInterval(syncTimer)
+  document.removeEventListener('visibilitychange', syncVisible)
+  window.removeEventListener('focus', syncVisible)
+})
+watch(path, syncVisible)
 watch([path, () => data.courses.length], () => {
   if (state.courseId !== 'all' && !courses.value.some((c) => c.id === state.courseId)) state.courseId = 'all'
 })

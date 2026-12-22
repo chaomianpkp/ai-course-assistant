@@ -36,6 +36,23 @@ class RepositoryTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_revision_and_incomplete_sync(self):
+        body = fixture()
+        from server.material_files import MaterialStore
+        MaterialStore(self.path, Path(self.temp.name))
+        initial = self.repo.revision(USER)
+        other = self.repo.revision(OTHER)
+        for status in ['submitted', 'graded', 'unknown']:
+            for field in ['materials', 'deadlines']:
+                body[field][0]['submissionStatus'] = status
+            self.repo.save_import(USER, CourseImport.parse(body))
+        self.assertNotEqual(initial, self.repo.revision(USER))
+        self.assertEqual(other, self.repo.revision(OTHER))
+        catalog = self.repo.catalog(USER)
+        for field in ['materials', 'deadlines']:
+            self.assertEqual(catalog[field][0]['submissionStatus'], 'graded')
+        self.assertFalse(catalog['deadlines'][0]['done'])
+
     def test_dedup_version_and_student_state_survive_restart(self):
         body = fixture()
         self.assertEqual(self.repo.save_import(USER, CourseImport.parse(body))['inserted'], 2)

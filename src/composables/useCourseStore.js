@@ -1,10 +1,10 @@
 import { reactive } from 'vue'
 
-const data = reactive({ user: null, courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loading: false, loaded: false, ready: false, error: '' })
+const data = reactive({ user: null, revision: '', courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loading: false, loaded: false, ready: false, error: '' })
 
 // Sign-out and expired sessions must leave no course content in memory for the next student.
 function clear() {
-  Object.assign(data, { user: null, courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loaded: false, error: '' })
+  Object.assign(data, { user: null, revision: '', courses: [], materials: [], deadlines: [], schedules: [], collections: [], replays: [], tasks: [], loaded: false, error: '' })
 }
 
 // Other open tabs keep rendering course content after one tab signs out, so tell them to clear as well.
@@ -54,6 +54,37 @@ async function load() {
     data.loading = false
     data.ready = true
   }
+}
+
+// Poll the small account-local revision only while the board or materials are visible.
+let checking = false
+let refreshError = null
+export async function refreshImports() {
+  if (checking || data.loading || !data.user || data.user.isAdmin || document.hidden) return
+  const current = data.user
+  checking = true
+  try {
+    const result = await request('/api/catalog/revision')
+    if (data.user !== current || data.loading) return
+    if (result.userId !== current.id) return clear()
+    if (result.revision === data.revision) {
+      if (refreshError === data.error) data.error = ''
+      refreshError = null
+      return
+    }
+    const catalog = await request('/api/catalog')
+    if (data.user === current && !data.loading) {
+      Object.assign(data, catalog)
+      if (refreshError === data.error) data.error = ''
+      refreshError = null
+    }
+  } catch (error) {
+    // Offline: keep the existing board. A 401 has already cleared the session.
+    if (error.status !== 401 && data.user === current && (!data.error || data.error === refreshError)) {
+      refreshError = error.message
+      data.error = refreshError
+    }
+  } finally { checking = false }
 }
 
 async function login(email, password, newPassword) {

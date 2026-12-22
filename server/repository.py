@@ -100,8 +100,12 @@ class CourseRepository:
             db.execute('INSERT INTO courses VALUES (?,?,?) ON CONFLICT(user_id, id) DO UPDATE SET name=excluded.name',
                        (user_id, bundle.course['id'], bundle.course['name']))
             for record in bundle.records:
-                encoded = json.dumps(record, ensure_ascii=False, sort_keys=True)
                 old = db.execute('SELECT * FROM records WHERE user_id=? AND id=?', (user_id, record['id'])).fetchone()
+                if old and record.get('submissionStatus', 'unknown') == 'unknown':
+                    previous = json.loads(old['data']).get('submissionStatus')
+                    if previous in ('submitted', 'graded'):
+                        record = dict(record, submissionStatus=previous)
+                encoded = json.dumps(record, ensure_ascii=False, sort_keys=True)
                 if old and old['data'] == encoded:
                     counts['unchanged'] += 1
                     continue
@@ -118,6 +122,13 @@ class CourseRepository:
             materials = [{'id': record['id'], 'source': record['source']}
                          for record in bundle.records if record['kind'] == 'material']
             return dict(counts, importId=import_id, materials=materials)
+
+    def revision(self, user_id):
+        """Account-local changes, including files arriving after the directory import."""
+        with closing(self.connect()) as db:
+            imports = db.execute("SELECT count(*) FROM imports WHERE user_id=?", (user_id,)).fetchone()[0]
+            files = db.execute("SELECT count(*) FROM material_files WHERE user_id=?", (user_id,)).fetchone()[0]
+            return f'{imports}:{files}'
 
     def catalog(self, user_id):
         with closing(self.connect()) as db:

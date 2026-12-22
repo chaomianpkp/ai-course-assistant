@@ -55,10 +55,21 @@
     }
     // Assessment description pages are GET-only; no start, attempt, answer or submit action is called.
   }
+  const activityUrl=choose(['我的成绩','个人成绩']);
+  let warning='';
+  if(activityUrl){
+    try {
+      const page=await fetchDoc(activityUrl);
+      if(!page.doc.querySelector('.sortable_item_row')) throw new Error('状态页不可识别');
+      parser.applyActivities(pages.assignments.items,parser.activities(page.doc));
+    } catch {
+      warning='未能核对活动状态，仅使用作业详情。';
+    }
+  }
   const infoUrl=choose(['课程信息']);
   if(infoUrl){const page=await fetchDoc(infoUrl);pages.timetable=parser.timetable(page.doc,page.url);}
   const checkedAt=new Date().toISOString();
-  return parser.bundle({id,name},pages,checkedAt);
+  return {...parser.bundle({id,name},pages,checkedAt),warning};
 })().catch(error => {
   // Return a serializable result even when executeScript drops rejected promises.
   return {collectionError: error?.message || '采集脚本执行失败，请刷新课程页后重试'};
