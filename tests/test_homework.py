@@ -88,9 +88,9 @@ class HomeworkApiTests(unittest.TestCase):
                    {'requirements': ' '}, {'requirements': '文' * 5001}, {'sourceText': '文' * 10001},
                    {'submission': '文' * 501}, {'courseId': []}, {'due': '2027-02-29T10:00:00+08:00'},
                    {'due': '2028-02-29T23:59:00Z'}, {'due': '2028-02-29T23:59'}, {'due': '2028-02-29T24:00:00+08:00'},
-                   {'due': '2028-02-29T23:59:01+08:00'}]
+                   {'due': '2028-02-29T23:60:00+08:00'}, {'due': '2028-02-29T23:59:01+08:00'}]
         for overrides in invalid:
-            with self.subTest(field=next(iter(overrides))):
+            with self.subTest(field=next(iter(overrides)), due=overrides.get("due")):
                 self.call('POST', '/api/homework', {**HOMEWORK, **overrides}, 400)
         self.call('POST', '/api/homework', dict(HOMEWORK, courseId='missing'), 404)
         self.assertEqual(self.call('GET', '/api/catalog')['deadlines'], [])

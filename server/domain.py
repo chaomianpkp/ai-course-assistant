@@ -31,7 +31,7 @@ def parse_homework(body):
         raise ValidationError('课程编号无效')
     due = body.get('due')
     try:
-        if not isinstance(due, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+08:00', due):
+        if not isinstance(due, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+08:00', due):
             raise ValueError()
         datetime.fromisoformat(due)
     except ValueError:
