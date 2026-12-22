@@ -165,6 +165,7 @@ onMounted(reload)
     <details ref="guide" class="local-guide">
       <summary>本机账号与数据范围</summary>
       <p>Codex 和 Claude Code 使用本机登录，支持课程助手和回放字幕。整份课件与视频画面整理需支持对应输入的自定义 API。</p>
+      <p>原生客户端沿用所选账号的工具和权限设置。文件、网络和其他 MCP 服务的访问范围可能超出所选课程。后台运行时，需要交互确认的工具可能无法使用。</p>
       <p v-if="!settings?.localOwner">首次使用时，在数据库同目录的 agent-local.json 指定本机所有者，再重新载入设置。当前账号配置示例 <code>{{ JSON.stringify({userId:data.user?.id}) }}</code></p>
       <p>课迹不会复制登录凭据。提问和检索出的课程材料会发送给所选模型。切换后请结束旧助手会话，再重新连接。</p>
     </details>

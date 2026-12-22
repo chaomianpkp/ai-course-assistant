@@ -17,7 +17,50 @@ from server.domain import CourseImport
 from server.repository import CourseRepository
 from server.material_files import MaterialStore
 from support import current_user, login
-from tools.keji_agent import command, dispatch, channel_events
+from tools.keji_agent import GUIDE, TOOLS, command, dispatch, channel_events
+
+
+class NativeToolTests(unittest.TestCase):
+    def assert_client_defaults(self, cmd):
+        overrides = {'--tools', '--disallowedTools', '--strict-mcp-config', '--setting-sources',
+                     '--permission-mode', '--ignore-user-config', '--disable', '--sandbox',
+                     '--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox'}
+        self.assertFalse(overrides.intersection(cmd))
+        self.assertFalse(any(arg.startswith('web_search=') or '.enabled_tools=' in arg for arg in cmd))
+
+    def test_course_agent_adds_keji_without_replacing_client_tools(self):
+        self.assertNotIn('只调用 keji MCP 工具', GUIDE)
+        for provider in ('codex', 'claude', 'claude-cogai'):
+            for background in (True, False):
+                with self.subTest(provider=provider, background=background):
+                    cmd = command(provider, 8765, background)
+                    self.assert_client_defaults(cmd)
+                    if provider == 'codex':
+                        settings = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == '-c']
+                        self.assertTrue(settings)
+                        self.assertTrue(all(s.startswith('mcp_servers.keji.') for s in settings))
+                        self.assertEqual(cmd[-1], '-')
+                    else:
+                        allowed = cmd[cmd.index('--allowedTools') + 1].split(',')
+                        self.assertEqual(set(allowed), {'mcp__keji__' + name for name in TOOLS})
+                        self.assertIn(GUIDE, cmd)
+
+    def test_replay_uses_native_defaults_and_keeps_summary_contract(self):
+        from server.ai_services import NativeSummary
+        replay = {'cues': [{'id': 'c00001', 'text': '样例字幕'}]}
+        for provider in ('codex', 'claude', 'claude-cogai'):
+            with self.subTest(provider=provider), patch('server.local_agent.prepare', return_value=('client', {})), \
+                    patch('server.ai_services.subprocess.run') as run:
+                run.return_value.stdout = b'{"chapters":[]}'
+                self.assertEqual(NativeSummary(provider, 'profile').summarize(replay), {'chapters': []})
+                cmd = run.call_args.args[0]
+                self.assert_client_defaults(cmd)
+                self.assertEqual(cmd[0], 'client')
+                self.assertIn('exec' if provider == 'codex' else '-p', cmd)
+                prompt = run.call_args.kwargs['input'].decode()
+                self.assertIn('cueIds', prompt)
+                self.assertIn('可使用客户端提供的工具', prompt)
+                self.assertNotIn('不执行工具', prompt)
 
 
 class AgentTests(unittest.TestCase):

@@ -1,3 +1,4 @@
+import { checkRecordings } from './recording-flow.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -221,6 +222,7 @@ try {
     await page.goto(`${base}/demo/replay`)
     await page.getByRole('heading', { name: '没有这个页面', exact: true }).waitFor()
   })
+  await checkRecordings(browser, base, check)
   await check('no browser exceptions', async () => assert.deepEqual(errors, []))
   await writeFile(path.join(root, 'test-results/e2e-report.json'), JSON.stringify({ browser: await browser.version(), checks, passed: checks.length, errors }, null, 2))
 } catch (error) {

@@ -53,13 +53,14 @@ async function showHistory(id) {
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <section class="detail import-box" aria-label="教学网导入">
       <h2>从北大教学网导入</h2>
-      <p>使用 0.5 版助手，填写课迹端口 {{ port }} 和连接码。确认导入后保持弹窗打开，文件保存后列表自动更新。</p>
+      <p>使用 0.11 版助手，填写课迹端口 {{ port }} 和连接码。课堂实录只同步目录，进入回放整理后再选讲。确认导入后保持弹窗打开，文件保存后列表自动更新。</p>
       <div class="actions"><a class="ghost" href="https://course.pku.edu.cn/" target="_blank" rel="noopener noreferrer">打开教学网 ↗</a><button class="primary" @click="copyConnection">复制导入连接码</button><button class="ghost" :disabled="data.loading" @click="load">刷新导入结果</button></div>
       <details><summary>首次安装导入助手</summary><p>在Chrome扩展管理页开启开发者模式，选择“加载已解压的扩展程序”，选项目中的 browser-extension 文件夹。只需安装一次；每次采集均由你点击触发。</p><p>连接码只用于本机课迹，重启服务后失效。助手只核对作业状态和到期日期，不采集分数、密码和答案。</p></details>
       <article v-for="sync in syncs" :key="sync.courseId" class="sync-summary">
         <strong>{{ courseName(sync.courseId) }}</strong><p class="meta">最近核查：{{ new Date(sync.checkedAt).toLocaleString('zh-CN') }}</p>
         <span class="badge">通知 {{ sync.sections.notices.count }} 条</span> <span class="badge">作业 {{ sync.sections.assignments.count }} 项</span> <span class="badge">课件目录 {{ sync.sections.courseware.count }} 项</span>
         <span v-if="sync.timetable" class="badge">课表 {{ sync.timetable.count }} 项{{ sync.timetable.status === 'unrecognized' ? '（待补充）' : '' }}</span>
+        <button v-if="sync.recordings" class="cite" @click="state.courseId = sync.courseId; push('/replay')">课堂实录 {{ sync.recordings.length }} 讲{{ sync.recordingsStale ? '（上次目录）' : '' }} →</button>
         <p class="meta" v-if="sync.sections.notices.count === 0">本次成功检查通知栏，未见通知。</p>
       </article>
       <p v-if="!syncs.length" class="meta">尚无本课程的教学网采集记录。</p>

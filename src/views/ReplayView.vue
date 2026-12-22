@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ReplayImport from '../components/ReplayImport.vue'
+import RecordingCatalog from '../components/RecordingCatalog.vue'
 import ReplaySelection from '../components/ReplaySelection.vue'
 import EvidenceImages from '../components/EvidenceImages.vue'
 import AttachCaptions from '../components/AttachCaptions.vue'
@@ -51,7 +52,8 @@ const chosen = ref([])
 const viewingVersion = ref('latest')
 const versionLoading = ref(false)
 const editing = ref(false)
-defineExpose({ editingReplay: editing })
+const recordingBusy = ref(false)
+defineExpose({ editingReplay: computed(() => editing.value || recordingBusy.value) })
 const draft = ref([])
 const activeCue = ref('')
 const search = ref('')
@@ -101,7 +103,8 @@ async function refreshDetail(reset = false) {
   try {
     const detail = await request(`/api/replays/${id}`)
     if (ticket !== generation || disposed) return
-    const wasProcessing = ['queued', 'running'].includes(selected.value?.job?.status) || isBehind(selected.value)
+    const listed = data.replays.find(row => row.id === id)
+    const wasProcessing = [selected.value, listed].some(row => ['queued', 'running'].includes(row?.job?.status)) || isBehind(selected.value)
     selected.value = detail
     if (reset) {
       modalities.value = [...available.value]
@@ -222,6 +225,9 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <button v-if="error && !selected && selectedId" class="ghost" :disabled="detailLoading" @click="refreshDetail(true)">重试读取回放</button>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
+    <RecordingCatalog :capabilities="capabilities" :disabled="editing || busy || checkingCapabilities"
+      @busy="recordingBusy = $event" @open="select" />
+    <div :inert="recordingBusy">
     <ReplayImport :editing="editing" @imported="select" />
     <div class="replay-layout">
       <ReplaySelection :records="visible" :selected-id="selectedId" :disabled="editing || busy" @select="select" />
@@ -307,6 +313,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
         </section>
       </article>
       <p v-else class="empty">{{ detailLoading ? '正在读取回放…' : '选择一讲回放，查看字幕和摘要。' }}</p>
+    </div>
     </div>
   </main>
 </template>

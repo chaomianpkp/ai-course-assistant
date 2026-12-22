@@ -49,7 +49,7 @@ watch([() => data.user, path], ([user, route]) => {
 const courses = computed(() => data.courses)
 let syncTimer
 function syncVisible() {
-  if (['/', '/materials'].includes(path.value)) refreshImports()
+  if (['/', '/materials', '/replay'].includes(path.value)) refreshImports()
 }
 onMounted(() => {
   load()

@@ -1,7 +1,30 @@
 """Validate a browser-collected snapshot; authentication never leaves Chrome."""
 from datetime import datetime
+import re
 from urllib.parse import urlsplit, parse_qs
 from server.domain import ValidationError, text
+
+
+def recordings(key, rows):
+    if not re.fullmatch(r'_\d+_1', key) or not isinstance(rows, list) or len(rows) > 500:
+        raise ValidationError('课堂实录目录无效')
+    result, seen = [], set()
+    for item in rows:
+        if not isinstance(item, dict) or set(item) != {'title', 'time'}:
+            raise ValidationError('课堂实录只接收名称和上课时间')
+        title, start = text(item, 'title', 200), text(item, 'time', 19)
+        if re.search(r'://|[\x00-\x1f]|(?:token|ticket|session|signature)\s*=', title, re.I):
+            raise ValidationError('课堂实录名称不得包含链接或凭据')
+        try:
+            if datetime.strptime(start, '%Y-%m-%d %H:%M:%S').isoformat(' ') != start:
+                raise ValueError()
+        except ValueError:
+            raise ValidationError('课堂实录时间无效') from None
+        if (start, title) in seen:
+            raise ValidationError('课堂实录存在重复课次，请刷新后重新导入')
+        seen.add((start, title))
+        result.append(dict(title=title, time=start))
+    return result
 
 
 def validate_collection(body):
@@ -39,6 +62,9 @@ def validate_collection(body):
         if count != entry['count']: raise ValidationError('栏目计数与实际条目不一致')
     timetable = raw.get('timetable')
     extra = {}
+    if 'recordings' in raw:
+        extra['recordings'] = recordings(course_key, raw['recordings'])
+        extra['recordingsCheckedAt'] = checked_at
     if timetable is not None:
         if not isinstance(timetable,dict) or timetable.get('status') not in ('found','unrecognized') or type(timetable.get('count')) is not int:
             raise ValidationError('课表采集状态无效')

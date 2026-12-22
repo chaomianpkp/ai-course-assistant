@@ -56,6 +56,17 @@ class ReplayRepository:
             db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT id FROM courses WHERE user_id=? AND id=?', (user_id, replay['courseId'])).fetchone():
                 raise ValidationError('课程不存在，请先创建或导入课程')
+            if 'recordingId' in body:
+                row = db.execute('SELECT data FROM course_sync WHERE user_id=? AND course_id=?',
+                                 (user_id, replay['courseId'])).fetchone()
+                snapshot = json.loads(row['data']) if row else {}
+                lesson = next((r for r in snapshot.get('recordings', []) if r['id'] == body['recordingId']), None)
+                if not lesson or replay.get('sourceKind') or replay['sourceUrl']:
+                    raise ValidationError('请从当前课程的课堂实录目录选择课次')
+                replay.update(recordingId=lesson['id'], title=lesson['title'], recordingTime=lesson['time'])
+                # Use a separate identity for each lecture even if two transcripts are identical.
+                replay['id'] = hashlib.sha256(('recording:' + lesson['id']).encode()).hexdigest()[:24]
+                replay['filename'] = '课堂实录.srt'
             existing = db.execute('SELECT id FROM replays WHERE user_id=? AND id=?', (user_id, replay['id'])).fetchone()
             if not existing:
                 db.execute('INSERT INTO replays VALUES (?,?,?,?,?)',

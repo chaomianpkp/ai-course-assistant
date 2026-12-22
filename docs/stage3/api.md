@@ -66,10 +66,17 @@ sequenceDiagram
 
 ### 语音转字幕与补充来源
 
+- 从[课堂实录目录](../stage2/interface-contract.md#课堂实录目录)选讲时，`POST /api/replays` 的字幕对象增加 `recordingId`，不传播放链接或画面。服务端核对当前账号、课程和目录编号，按该课次保存标题及 `recordingTime`。重复提交复用该课次已有的回放。目录本身不创建字幕记录，生成摘要仍需单独提交任务。
 - `GET /api/speech` 返回 `ready`、引擎名 `sensevoice` 和内部窗口秒数 `windowSeconds`。`GET /api/capabilities` 中 `audioTranscription` 随本地语音组件的可用性变化。
 - `POST /api/speech/transcribe?language=zh` 接收 `Content-Type: audio/wav` 的单声道 16 kHz、16 位 PCM，单次最多 60 秒。可选语言为 `zh/en/ja/ko/auto`，省略时自动检测。返回 `{"cues":[{"start":0.0,"end":1.2,"text":"…"}]}`，时间相对本次片段，静音返回空数组。音频临时文件在请求结束后清理，结果经用户确认后才写入回放。引擎不可用或正在处理另一段语音时返回 503。
-- 页面把视频交给 `POST /api/speech/media`（`application/octet-stream`，最大 2GB）。服务用随语音组件准备的 ffmpeg 抽出 16 kHz 单声道音轨，返回 `{id,duration}`。随后一次 `POST /api/speech/media/{id}/transcribe?language=zh&start=0&end=` 识别所选时段：服务按 30 秒窗口调用本机 SenseVoice，同一次进程加载模型，返回音轨上的绝对时间。`end` 省略时识别到音轨结束。`DELETE /api/speech/media/{id}` 删除临时文件。未准备 ffmpeg 或语音引擎时返回 503。Windows 源码运行 `python tools/prepare_speech.py`；其他系统可设置 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL`、`KEJI_SENSEVOICE_TOKENS` 和 `KEJI_FFMPEG`。
+- 页面把视频交给 `POST /api/speech/media`（`application/octet-stream`，最大 2GB）。服务用随语音组件准备的 ffmpeg 抽出 16 kHz 单声道音轨，返回 `{id,duration}`。随后一次 `POST /api/speech/media/{id}/transcribe?language=zh&start=0&end=` 识别所选时段：服务按 30 秒窗口调用本机 SenseVoice，每批最多 8 个等长窗口，末尾不足 30 秒的片段单独处理，返回音轨上的绝对时间。`end` 省略时识别到音轨结束。`DELETE /api/speech/media/{id}` 删除临时文件。未准备 ffmpeg 或语音引擎时返回 503。Windows x64 运行 `python tools/prepare_speech.py`，macOS arm64 和 x86_64 先安装 FFmpeg 再运行 `python3 tools/prepare_speech.py`。其他系统可设置 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL`、`KEJI_SENSEVOICE_TOKENS` 和 `KEJI_FFMPEG`。
 - `POST /api/replays/{id}/captions` 接收 `{filename,content}`，为原始画面回放补充带时间的 SRT/VTT。按原选段筛选字幕，在同一事务中保存字幕记录并建立联合回放。首次返回 201，同内容重试返回已有联合回放和 200。
+
+### 长字幕整理
+
+当来源 JSON 超过 60000 字符且未选画面时，单讲先用字幕编号到原文的映射减少重复字段。联合回放保留原记录编号和各自的时间轴。仍超限时按完整字幕分批请求同一模型，再汇总为一份笔记。若选择课件，仅在最终汇总时附上整份文件。每轮只接受当前输入中的来源编号，时间和原文始终由后端解析。
+
+整个过程沿用一个整理任务，可能产生多次模型调用。中间笔记不入库，任一步失败都保留历史版本，手动重试从已保存的字幕重新开始。含画面的输入仍需满足单次限制。
 
 ### AI 配置对象与生效规则
 

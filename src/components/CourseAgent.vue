@@ -131,7 +131,7 @@ function save() {
         <button v-if="canLaunch" class="primary" :disabled="!course || busy" @click="sync('launch')">{{ busy ? '正在检查登录…' : '一键连接 ' + providers[provider] }}</button>
         <button v-if="provider !== 'api'" :class="canLaunch ? 'text-btn' : 'primary'" :disabled="!course || busy" @click="sync('pair')">{{ canLaunch ? '改用终端配对' : '生成一次性配对码' }}</button>
         </template>
-        <p>只读所选课程，不能改作业、勾选完成或提交教学网。连接持续 1 小时，随时可以断开。</p>
+        <p>课迹检索工具只读取所选课程。<span v-if="provider !== 'api'">客户端还可按自身权限使用文件、网络等工具。</span>连接持续 1 小时，随时可以断开。</p>
       </section>
       <template v-else>
         <div class="connection">

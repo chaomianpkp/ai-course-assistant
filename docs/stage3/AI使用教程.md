@@ -34,7 +34,7 @@
 
 ## 1. 启动软件
 
-1. 完整解压 `课迹_语音字幕与多模态整理版.zip`，进入包含 `start-keji.cmd` 和 `speech` 的 `keji-stage3` 目录。升级时先结束旧服务，将包内程序文件更新到原启动目录，保留原目录的 `.local-data`。请避免在原 `keji-stage3` 内又解出一层同名目录。源码方式可运行 `python tools/prepare_speech.py` 准备语音组件，其他平台可用 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL` 和 `KEJI_SENSEVOICE_TOKENS` 指定本机 sherpa-onnx 与 SenseVoice 模型。
+1. 完整解压 `课迹_语音字幕与多模态整理版.zip`，进入包含 `start-keji.cmd` 和 `speech` 的 `keji-stage3` 目录。升级时先结束旧服务，将包内程序文件更新到原启动目录，保留原目录的 `.local-data`。请避免在原 `keji-stage3` 内又解出一层同名目录。Windows x64 源码运行 `python tools/prepare_speech.py`。Mac 安装 FFmpeg 后运行 `python3 tools/prepare_speech.py`，自动选择 Apple Silicon 或 Intel 版本。其他平台可用 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL` 和 `KEJI_SENSEVOICE_TOKENS` 指定本机 sherpa-onnx 与 SenseVoice 模型。
 2. Windows 双击 `start-keji.cmd`。需要 Python 3.10+；启动器也会查找本机 Codex 随附解释器。没有可用解释器时先安装 Python，或设置 `KEJI_PYTHON` 为解释器完整路径。
 3. 打开 <http://127.0.0.1:8765>，点击侧栏“AI 服务设置”，也可直接打开 <http://127.0.0.1:8765/settings/ai>。
 4. 发布包包含已构建网页；源码若修改过前端，先运行 `npm ci`、`npm run build`。开发环境需要 Node 22.12+。
@@ -140,7 +140,7 @@ python server/app.py
 |超时或连接失败|检查运行 Python 后端这台机器的网络、代理和服务状态；测试上限 20 秒，实际生成上限由设置决定（最多 300 秒）|
 |模型未返回 JSON 摘要|选择支持结构化中文文本输出的模型，优先启用 JSON 模式；空白/截断/非 JSON 输出不保存|
 |提示引用不存在|模型编造了字幕 ID，本次结果被拒绝；换模型或重试，旧版本仍在|
-|字幕超过模型输入上限|单次序列化输入上限 60000 字符；拆分课次或使用本地摘录。服务商模型还可能有更小的上下文限制|
+|以前提示字幕超过单次输入上限|更新并重启课迹后，打开原回放，选择「AI 字幕整理」并点「重试整理」。原字幕和时间保留，无需重新下载或转写。长字幕会自动精简格式，仍超过 60000 字符时分段整理并汇总，可能产生多次模型调用。若同时选了画面且超限，改为只选字幕。服务商的上下文限制仍然适用|
 |页面提示配置已变化|点击“重新载入设置”，重新检查信息后操作|
 |停用后仍收到任务结果|之前已提交的任务会继续使用原配置完成；停用阻止新 AI 任务|
 
