@@ -112,6 +112,27 @@ export async function checkHomework(browser, base, check) {
     await screenshot('mobile')
     await click('取消')
   })
+  await check('已提交的导入项不算待办，个人作业仍可编辑，历史待办默认折叠', async () => {
+    const data = { course: { id: 'se', name: '软件工程' }, deadlines: [
+      { title: '已交报告', due: '2026-12-20T12:00:00+08:00', submissionStatus: 'submitted',
+        source: { title: '报告', url: 'https://example.edu/submitted' } },
+      { title: '历史任务', due: '2026-12-19T12:00:00+08:00', submissionStatus: 'pending',
+        source: { title: '任务', url: 'https://example.edu/pending' } },
+    ] }
+    assert.ok((await page.request.post(base + '/api/imports', { data })).ok())
+    await page.reload()
+    await page.getByLabel('按课程筛选').selectOption('se')
+    const past = list.locator('.deadline-group').filter({ hasText: '历史截止' })
+    await past.getByText('历史截止 · 1 项').waitFor()
+    assert.equal(await past.getAttribute('open'), null)
+    assert.equal(await list.getByText('已交报告').count(), 0)
+    assert.equal(await list.getByRole('button', { name: '更新作业' }).count(), 1)
+    await status.selectOption('done')
+    const locked = list.getByLabel('标记完成：已交报告')
+    assert.ok(await locked.isChecked())
+    assert.ok(await locked.isDisabled())
+    await list.getByText('已提交', { exact: true }).waitFor()
+  })
   assert.deepEqual(errors, [])
   await page.close()
 }

@@ -86,3 +86,24 @@ test('30 页以内先预览再确认，重新采集失败后不能复用旧结�
   await actions.send();
   assert.equal(imports.length, 1);
 });
+
+test('only the popup posts file bytes and receives the pairing code', async () => {
+  const {document}=parseHTML(load('popup.html'));
+  const calls=[], uploads=[];
+  const chrome={scripting:{executeScript:async ({func,args})=>{
+    calls.push([func.name,args]);
+    const result=func.name==='readCourseFile' ? {ok:true,filename:'test.pdf',typed:'application/pdf',size:3}
+      : args[2] ? 'YWJj' : null;
+    return [{result}];
+  }}};
+  const context=vm.createContext({document,chrome,Blob,AbortSignal,atob,crypto:{randomUUID:()=> 'sample'},
+    fetch:async (url,options)=>{uploads.push({url,options});return {ok:true}}});
+  vm.runInContext(load('popup.js'),context);
+  const file={url:'https://course.pku.edu.cn/bbcswebdav/file',recordId:'r',title:'附件'};
+  assert.ok((await context.saveCourseFile(1,file,'test-key',8775)).ok);
+  assert.equal(JSON.stringify(calls).includes('test-key'),false);
+  assert.equal(calls.at(-1)[1][2],0);
+  assert.equal(uploads[0].url,'http://127.0.0.1:8775/api/records/r/files');
+  assert.equal(uploads[0].options.headers['X-Keji-Key'],'test-key');
+  assert.equal(await uploads[0].options.body.text(),'abc');
+});

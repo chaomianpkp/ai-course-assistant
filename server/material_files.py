@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from server.domain import ValidationError, source_of
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
-MAX_COURSE_BYTES = 200 * 1024 * 1024
+MAX_COURSE_BYTES = 256 * 1024 * 1024
 MODEL_FILE_BYTES = 32 * 1024 * 1024
 SUFFIXES = {'.pdf', '.ppt', '.pptx', '.doc', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.zip'}
 MEDIA_TYPES = {
@@ -137,7 +137,7 @@ class MaterialStore:
 
     def save_bytes(self, user_id, record_id, filename, data, source_url='', content_type=''):
         if not isinstance(data, (bytes, bytearray)) or not data or len(data) > MAX_COURSE_BYTES:
-            raise ValidationError('文件不能为空，且不能超过200MB')
+            raise ValidationError('文件不能为空，且不能超过256 MiB')
         filename = course_filename(filename, data, content_type)
         if source_url:
             try:

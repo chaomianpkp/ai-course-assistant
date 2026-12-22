@@ -30,7 +30,8 @@
     return {id, name: clean(courseLink.textContent), nav};
   }
   function attachments(item, base) {
-    return [...item.querySelectorAll('.attachments a[href]')].filter(a => /\/bbcswebdav\/|\/courses\//.test(a.getAttribute('href') || '')).map(a => ({title: clean(a.textContent), url: safeUrl(a.getAttribute('href'), base)}));
+    const seen = new Set();
+    return [...item.querySelectorAll('.attachments a[href], h3 a[href], .vtbegenerated a[href]')].filter(a => /\/bbcswebdav\/|\/courses\//.test(a.getAttribute('href') || '')).map(a => ({title: clean(a.textContent) || '课件', url: safeUrl(a.getAttribute('href'), base)})).filter(file => !seen.has(file.url) && seen.add(file.url));
   }
   function list(doc, url, section) {
     const container = doc.querySelector('#content_listContainer');
@@ -65,17 +66,51 @@
     const due = [...doc.querySelectorAll('#metadata .metaSection')].find(el => /到期日期/.test(el.querySelector('.metaLabel')?.textContent || ''));
     const mainText = assessment ? contentText(doc.querySelector('#stepcontent1')) : '';
     const assessmentDue = /到期日期[\s\S]{0,80}?((?:20\d{2})年\d{1,2}月\d{1,2}日[\s\S]{0,35}?(?:\d{1,2}[:时]\d{1,2})(?:分)?)/.exec(mainText)?.[1] || '';
-    return {systemDue: contentText(due?.querySelector('.metaField')) || assessmentDue, instructions:contentText(doc.querySelector('#instructions'))};
+    const reviewDue = [...doc.querySelectorAll('#assignmentInfo h3')].find(el => clean(el.textContent)==='到期日期');
+    const title = clean(doc.querySelector('#pageTitleHeader')?.textContent);
+    const receipt = /^复查提交历史记录/.test(title) && /尝试\s*\d{2,4}-\d+-\d+/.test(contentText(doc.querySelector('#currentAttempt_label')));
+    const status = receipt || /^(复查测验提交|测验已提交)/.test(title) ? 'submitted'
+      : /^(开始[：:]|上载作业)/.test(title) ? 'pending' : 'unknown';
+    return {systemDue: contentText(due?.querySelector('.metaField')) || contentText(reviewDue?.nextElementSibling) || assessmentDue,
+      status, instructions:contentText(doc.querySelector('#instructions'))};
+  }
+  function activities(doc) {
+    const rows = new Map();
+    for (const row of doc.querySelectorAll('.sortable_item_row:not(.calculatedRow)')) {
+      const name = contentText(row.querySelector('.gradable')?.firstElementChild);
+      if (!name) continue;
+      const label = contentText(row.querySelector('.activity .activityType'));
+      const status = new Map([['已评分','graded'],['已提交','submitted'],['进行中','inProgress'],['未提交','pending']]).get(label)
+        || (label==='尚未评分' && row.classList.contains('upcoming_item_row') ? 'pending' : 'unknown');
+      const dueLabel = contentText(row.querySelector('.gradable .activityType'));
+      const date = /到期日期\s*[:：]\s*(20\d\d)-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}:\d\d))?/.exec(dueLabel);
+      const day = date ? [date[1],date[2].padStart(2,'0'),date[3].padStart(2,'0')].join('-') : '';
+      rows.set(name, rows.has(name) ? null : {status, day, time:date?.[4] || ''});
+    }
+    return rows;
+  }
+  function applyActivities(items, rows) {
+    for (const item of items) {
+      const row = rows.get(item.title);
+      if (!row || items.filter(other=>other.title===item.title).length!==1) continue;
+      item.detail ||= {};
+      if (row.status!=='unknown' && !(item.detail.status==='submitted' && row.status==='pending')) item.detail.status=row.status;
+      item.detail.activityDay=row.day;
+      if (row.time) item.detail.activityDue=row.day+' '+row.time;
+    }
   }
   function dates(text, year, label, deadlinesOnly = false) {
     const result = [];
-    const normalized = clean(text).replace(/[：]/g, ':');
+    const normalized = clean(text).replace(/：/g, ':')
+      .replace(/(20\d\d)[-/](\d{1,2})[-/](\d{1,2})(?=\s+\d{1,2}:)/g,'$1年$2月$3日')
+      .replace(/(\d)\s+([年月日时分点:])/g,'$1$2').replace(/([年月:])\s+(?=\d)/g,'$1')
+      .replace(/(\d{1,2})点(?=\s*(?:前|截止|提交|$))/g,'$1:00');
     const pattern = /(?:(20\d{2})年)?(\d{1,2})月(\d{1,2})日(?:\s*星期[一二三四五六日天])?\s*(凌晨|上午|中午|下午|晚上|晚)?\s*(\d{1,2})(?::|时)(\d{1,2})(?:分)?/g;
     for (const match of normalized.matchAll(pattern)) {
       if (deadlinesOnly) {
-        const before = normalized.slice(Math.max(0, match.index - 45), match.index).split(/[。；;\n，,]/).pop();
+        const before = normalized.slice(Math.max(0, match.index - 45), match.index).split(/[。；;，,]/).pop();
         const after = normalized.slice(match.index + match[0].length, match.index + match[0].length + 20);
-        const deadlineWord = /截止|到期|最晚|提交期限|提交时间|due|deadline/ig;
+        const deadlineWord = /截止|到期|最晚|提交期限|提交时间|ddl|due|deadline/ig;
         const openingWord = /开放|开始|发布|可用|开课|start|available/ig;
         const dueAt = [...before.matchAll(deadlineWord)].at(-1)?.index ?? -1;
         const openAt = [...before.matchAll(openingWord)].at(-1)?.index ?? -1;
@@ -93,14 +128,21 @@
     }
     return result;
   }
-  function resolveDue(item, detail, year) {
+  function resolveDue(item, detail, year, autumn=false) {
     const system = dates(detail?.systemDue || '', year, '系统到期日期');
     const body = dates(item.text, year, '作业列表正文', true);
     const instruction = dates(detail?.instructions || '', year, '作业要求正文', true);
-    const evidence = [...system,...body,...instruction].filter((v,i,a)=>a.findIndex(x=>x.due===v.due && x.source===v.source)===i);
+    const activity = dates(detail?.activityDue || '', year, '成绩页到期时间');
+    const evidence = [...system,...activity,...body,...instruction].filter((v,i,a)=>a.findIndex(x=>x.due===v.due && x.source===v.source)===i);
+    if (autumn) for (const entry of evidence) {
+      if (entry.inferredYear && Number(entry.due.slice(5,7))<=2) entry.due = (year+1)+entry.due.slice(4);
+    }
     const unique = [...new Set(evidence.map(x=>x.due))];
-    return {due:unique.sort()[0] || null, conflict:unique.length>1, evidence,
-      note: unique.length>1 ? '截止时间有冲突，暂按最早时间提醒，请核对来源' : !unique.length ? '未识别到明确截止时间，待确认' : evidence.every(x=>x.inferredYear) ? `年份按采集日期${year}推定，请核对` : ''};
+    const day = detail?.activityDay || '';
+    const mismatch = day && unique.length && !unique.some(v=>v.startsWith(day+'T'));
+    return {due:unique.sort()[0] || null, conflict:unique.length>1 || !!mismatch, evidence,
+      ...(day ? {activityDay:day} : {}),
+      note: mismatch ? '成绩页日期与其他来源冲突，请核对' : day && !unique.length ? '成绩页仅给出日期 '+day+'，具体时间待确认' : unique.length>1 ? '截止时间有冲突，暂按最早时间提醒，请核对来源' : !unique.length ? '未识别到明确截止时间，待确认' : evidence.every(x=>x.inferredYear) ? `年份按学期或采集日期推定，请核对` : ''};
   }
   function timetable(doc, url) {
     const rows=list(doc,url,'courseinfo').filter(item=>/基本信息|上课|课程安排/.test(item.title));
@@ -123,19 +165,22 @@
     for(const item of pages.notices.items) materials.push({title:item.title, category:'课程通知', content:item.text || item.title,
       source:source(pages.notices.url,course.name+' · 课程通知',item.id), origin:{provider:'pku-blackboard',section:'notices',itemKey:item.id}, attachments:[]});
     for(const item of pages.assignments.items) {
-      const dueInfo=resolveDue(item,item.detail,year);
+      const term=/(\d{2})-\d{2}学年第([123])学期/.exec(course.name);
+      const academicYear=term ? 2000+Number(term[1]) : year;
+      const dueInfo=resolveDue(item,item.detail,term && term[2]!=='1' ? academicYear+1 : academicYear,term?.[2]==='1');
+      const submissionStatus=item.detail?.status || 'unknown';
       const src=source(item.url,course.name+' · 课程作业',item.id);
       const requirements = [...new Set([item.text, item.detail?.instructions].filter(Boolean))].join('\n\n');
-      materials.push({title:item.title, category:'作业要求', content:requirements || '作业要求请打开原始页面核对。', source:src,
+      materials.push({title:item.title, category:'作业要求', submissionStatus, content:requirements || '作业要求请打开原始页面核对。', source:src,
         origin:{provider:'pku-blackboard',section:'assignments',itemKey:item.id}, attachments:item.attachments, dueInfo});
-      if(dueInfo.due) deadlines.push({title:item.title,due:dueInfo.due,source:src,dueInfo,origin:{provider:'pku-blackboard',section:'assignments',itemKey:item.id}});
+      if(dueInfo.due) deadlines.push({title:item.title,submissionStatus,due:dueInfo.due,source:src,dueInfo,origin:{provider:'pku-blackboard',section:'assignments',itemKey:item.id}});
     }
     for(const item of pages.courseware.items) materials.push({title:item.title, category:'课件目录', content:item.text || (item.attachments.length ? `已发布${item.attachments.length}个附件，目录链接见下方。` : '本课次未见附件。'),
       source:source(item.pageUrl || pages.courseware.url,course.name+' · 课程内容',item.id), origin:{provider:'pku-blackboard',section:'courseware',itemKey:item.id}, attachments:item.attachments});
     return {course:{id:'pku'+course.id,name:course.name},materials,deadlines,schedules:pages.timetable?.items || [],
       collection:{provider:'pku-blackboard',checkedAt,courseKey:course.id,timetable:pages.timetable?{status:pages.timetable.status,count:pages.timetable.items.length,url:pages.timetable.url}:undefined,sections:{notices:{count:pages.notices.items.length,url:pages.notices.url},assignments:{count:pages.assignments.items.length,url:pages.assignments.url},courseware:{count:pages.courseware.items.length,url:pages.courseware.url}}}};
   }
-  const api={clean,safeUrl,documentInfo,list,notices,assignmentDetail,dates,resolveDue,timetable,bundle};
+  const api={activities,applyActivities,clean,safeUrl,documentInfo,list,notices,assignmentDetail,dates,resolveDue,timetable,bundle};
   root.KejiBlackboard=api;
   if(typeof module !== 'undefined') module.exports=api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

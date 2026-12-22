@@ -7,6 +7,7 @@
 |方法与路径|输入/返回|作用|
 |---|---|---|
 |GET /api/health|服务状态|启动检查|
+|GET /api/catalog/revision|userId、revision|按账号检测导入、附件和个人作业版本变化。客户端只比较版本是否相同|
 |GET /api/catalog|courses/materials/deadlines/schedules/collections|看板和资料页只读数据|
 |GET /api/connector|内存临时连接码|连接本机Chrome采集助手|
 |POST /api/blackboard/imports|教学网快照；`inserted/updated/unchanged`，以及 `materials:[{id,source}]`|仅保存用户确认的采集结果。返回的资料编号用于随后保存附件|
@@ -50,7 +51,7 @@
 
 课件和附件的文件字节保存在本机资料目录，元数据在同一 SQLite 的 `material_files`。目录默认是数据库旁边的 `materials`（也就是 `.local-data/materials`）。资料页不展示这个位置，也不提供手工填写或 JSON 清单。`POST /api/materials/storage` 仍可改目录，选择写在数据库旁边的 `materials-dir.json`；更换后新文件写入新位置，已保存的文件留在原文件夹。
 
-`GET /api/catalog` 的每条资料增加 `files`，包含 `id`、`filename`、`size`、`pageCount`、`sourceUrl`、`savedAt`，不含文件字节。允许的扩展名为 pdf、ppt、pptx、doc、docx、txt、md、png、jpg、zip。服务不向教学网发起下载，也不接收 Cookie。教学网导入助手在当前课程页下载课件和附件，再以原始字节提交；文件名没有后缀时，服务按内容类型和文件头补上。mp4 在导入时跳过，不写入资料目录。单个文件不超过 200MB。页面不要求学生另行上传。txt、md 和 pptx 会记下每页文字；PDF 只记下页数。
+`GET /api/catalog` 的每条资料增加 `files`，包含 `id`、`filename`、`size`、`pageCount`、`sourceUrl`、`savedAt`，不含文件字节。允许的扩展名为 pdf、ppt、pptx、doc、docx、txt、md、png、jpg、zip。服务不向教学网发起下载，也不接收 Cookie。教学网导入助手在当前课程页下载课件和附件，再以原始字节提交；文件名没有后缀时，服务按内容类型和文件头补上。mp4 在导入时跳过，不写入资料目录。单个文件不超过 256 MiB。页面不要求学生另行上传。txt、md 和 pptx 会记下每页文字；PDF 只记下页数。
 
 ## 生成任务
 

@@ -156,6 +156,10 @@ class CourseRepository:
                        (user_id, bundle.course['id'], bundle.course['name']))
             for record in bundle.records:
                 old = db.execute('SELECT * FROM records WHERE user_id=? AND id=?', (user_id, record['id'])).fetchone()
+                if old and record.get('submissionStatus', 'unknown') == 'unknown':
+                    previous = json.loads(old['data']).get('submissionStatus')
+                    if previous in ('submitted', 'graded'):
+                        record = dict(record, submissionStatus=previous)
                 change, _ = self._save_record(db, user_id, record, old, now)
                 counts[change] += 1
             if bundle.collection is not None:
@@ -166,6 +170,16 @@ class CourseRepository:
             materials = [{'id': record['id'], 'source': record['source']}
                          for record in bundle.records if record['kind'] == 'material']
             return dict(counts, importId=import_id, materials=materials)
+
+    def revision(self, user_id):
+        """Account-local changes, including files arriving after the directory import."""
+        with closing(self.connect()) as db:
+            imports = db.execute("SELECT count(*) FROM imports WHERE user_id=?", (user_id,)).fetchone()[0]
+            files = db.execute("SELECT count(*) FROM material_files WHERE user_id=?", (user_id,)).fetchone()[0]
+            # Personal edits create versions without adding teaching-site imports.
+            versions = db.execute("SELECT coalesce(sum(version),0) FROM records WHERE user_id=? AND kind='deadline'",
+                                  (user_id,)).fetchone()[0]
+            return f'{imports}:{files}:{versions}'
 
     def catalog(self, user_id):
         with closing(self.connect()) as db:

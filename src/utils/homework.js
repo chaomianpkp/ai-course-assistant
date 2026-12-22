@@ -1,3 +1,4 @@
+import { submitted, statusLabels } from './deadlines.js'
 // Form values are wall-clock minutes in Beijing, including on devices in other time zones.
 const hour = 3600000
 
@@ -14,6 +15,7 @@ export function dueInstant(value) {
 }
 
 export function deadlineStatus(item, now) {
+  if (submitted(item)) return { label: statusLabels[item.submissionStatus], tone: 'pine' }
   if (item.done) return { label: '已标记完成', tone: 'pine' }
   const remaining = Date.parse(item.due) - now
   if (!Number.isFinite(remaining)) return { label: '时间待确认', tone: 'warn' }

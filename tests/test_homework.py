@@ -55,8 +55,14 @@ class HomeworkApiTests(unittest.TestCase):
         return result
 
     def test_confirm_update_history_and_completion(self):
+        def revision():
+            return self.call('GET', '/api/catalog/revision')['revision']
+
+        initial = revision()
         saved = self.call('POST', '/api/homework', dict(HOMEWORK, id='forged', done=True), 201)
         key = saved['id']
+        created = revision()
+        self.assertNotEqual(initial, created)
         self.assertRegex(key, r'^[a-f0-9]{24}$')
         self.assertEqual(saved['version'], 1)
         item, = self.call('GET', '/api/catalog')['deadlines']
@@ -67,6 +73,7 @@ class HomeworkApiTests(unittest.TestCase):
         update = dict(HOMEWORK, baseVersion=1, due='2028-03-01T12:00:00+08:00', sourceText='延期到中午')
         url = f'/api/homework/{key}'
         revised = self.call('PATCH', url, update)
+        self.assertNotEqual(created, revision())
         self.assertEqual(revised, {'id': key, 'version': 2})
         self.call('PATCH', url, dict(HOMEWORK, baseVersion=1), 409)
         self.assertEqual(self.call('PATCH', url, dict(update, baseVersion=2)), revised)
