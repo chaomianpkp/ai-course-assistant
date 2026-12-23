@@ -11,6 +11,7 @@ from server.agent_tools import query
 from server import local_agent
 from server.ai_services import api_turn
 from server.auth import digest_token
+from server.study import INSTRUCTIONS, StudyStore, assignment_context
 from server.domain import ValidationError, ConflictError, text
 
 SKILLS = ('course-qa', 'homework-assistant', 'exam-preparation', 'lecture-summary', 'deadline-check')
@@ -25,9 +26,11 @@ def latest(room):
 
 def request_info(room, turn):
     instructions = (Path(__file__).parent / 'agent_skills' / turn['skill'] / 'SKILL.md').read_text(encoding='utf8')
+    if turn.get('product'):
+        instructions += '\n本轮交付要求：' + INSTRUCTIONS[turn['product']]
     previous = [{'question': t['question'], 'answer': t['answer'][:1600]} for t in room['turns'][-5:-1]
                 if t['state'] == 'done']
-    return dict(turn=turn['id'], question=turn['question'], course=room['course']['name'],
+    return dict(turn=turn['id'], question=turn['question'], course=room['course']['name'], product=turn.get('product', ''),
                 context=turn['context'], instructions=instructions, previous=previous)
 
 
@@ -35,6 +38,7 @@ class CourseAgent:
     def __init__(self, repo, store, services):
         self.services = services
         self.repo, self.store = repo, store
+        self.study = StudyStore(repo)
         self.lock = threading.RLock()
         self.rooms = {}
 
@@ -57,16 +61,66 @@ class CourseAgent:
             if t and t['state'] in ACTIVE and now - t['started'] > 600:
                 t.update(state='failed', error='本轮等待超时，请检查终端再重试。')
 
+    def _ask(self, room, body, port):
+        uid = room['uid']
+        if body.get('skill') not in SKILLS:
+            raise ValidationError('请选择助手任务')
+        context = {}
+        product = body.get('product', '')
+        if product not in ('', 'draft', 'outline', 'quiz'):
+            raise ValidationError('请选择有效的学习任务')
+        if product and body['skill'] != ('homework-assistant' if product == 'draft' else 'exam-preparation'):
+            raise ValidationError('助手任务与生成内容不匹配')
+        selected = body.get('recordId')
+        if product == 'draft' and not selected:
+            raise ValidationError('请先选择一份作业')
+        if selected:
+            catalog = self.repo.catalog(uid)
+            record = next((r for r in catalog['deadlines'] + catalog['materials']
+                           if r['courseId'] == body['courseId'] and r['id'] == selected), None)
+            if not record:
+                raise ValidationError('资料不属于当前课程')
+            context = (assignment_context(catalog, record) if product == 'draft' else
+                       dict(title=record['title'], recordId=selected, kind=record['kind']))
+        room['turns'].append(dict(id=secrets.token_hex(8), skill=body['skill'], started=time.time(),
+            context=context, product=product, question=text(body, 'question', 3000), state='queued',
+            answer='', log=[], sources={}))
+        room['turns'] = room['turns'][-12:]
+        if room.get('profile'):
+            worker = api_turn if room['provider'] == 'api' else local_agent.run_turn
+            threading.Thread(target=worker, daemon=True, args=(
+                self, room['profile'], room['provider'], port, room['key'], latest(room)['id'])).start()
+
+    def _study_status(self, room, active, options):
+        ready = bool(self.services.settings.config) if active == 'api' else active in options
+        result = dict(selected=active, ready=ready)
+        if room:
+            turn = latest(room)
+            task = {k: deepcopy(turn[k]) for k in ('id', 'product', 'state', 'log', 'studyId', 'error') if k in turn}
+            task.update(courseId=room['course']['id'], provider=room['provider'],
+                        recordId=turn['context'].get('recordId', ''))
+            if turn['state'] == 'done' and not turn.get('studyId'):
+                task['message'] = turn['answer']
+            result['task'] = task
+        return result
+
     def browser(self, uid, session, body, port):
-        sid = digest_token(session)
         action = body.get('action')
+        study = action in ('generate', 'study-status', 'study-cancel')
+        # A single background generation per login, isolated from the interactive chat.
+        sid = (digest_token(session), study)
         options = local_agent.profiles(self.repo.path, uid)
         active = self.services.current(uid)
         available = {'available': list(options)} if options else {}
         if active:
             available['selected'] = active
         profile = None
-        if action == 'launch':
+        if action == 'generate':
+            if body.get('product') not in ('draft', 'outline', 'quiz'):
+                raise ValidationError('请选择草稿、大纲或模拟卷')
+            if not active or body.get('provider') != active:
+                raise ValidationError('请先在 AI 服务设置中选择当前服务，或刷新页面确认变更。')
+        if action in ('launch', 'generate'):
             provider = body.get('provider')
             if active and provider != active:
                 raise ValidationError('AI 服务已切换，请重新打开助手')
@@ -79,22 +133,39 @@ class CourseAgent:
         with self.lock:
             self.prune()
             room = self.rooms.get(sid)
+            if study and action != 'generate':
+                if action == 'study-cancel':
+                    if not room or latest(room)['id'] != body.get('turn'):
+                        raise ConflictError('任务已经变化，请查看最新进度。')
+                    if latest(room)['state'] in ACTIVE:
+                        latest(room)['state'] = 'cancelled'
+                return self._study_status(room, active, options)
             if action == 'clear':
                 self.rooms.pop(sid, None)
                 return available
             if profile and provider != 'api' and local_agent.profiles(self.repo.path, uid).get(provider) != options[provider]:
                 raise ConflictError('配置已变更，请刷新后重试')
-            if action in ('pair', 'launch'):
+            if action in ('pair', 'launch', 'generate'):
                 course = next((c for c in self.repo.catalog(uid)['courses'] if c['id'] == body.get('courseId')), None)
                 if not course or (body.get('provider') not in local_agent.PROVIDERS and not (profile and provider == 'api')):
                     raise ValidationError('请先选择课程和客户端')
-                if room:
+                if room and not study:
                     raise ConflictError('请先断开当前会话')
+                if study:
+                    if room and latest(room)['state'] in ACTIVE:
+                        raise ConflictError('已有生成任务，请等待完成或取消后再试。')
+                    if self.services.current(uid) != active:
+                        raise ConflictError('AI 服务已变更，请重新选择。')
                 room = dict(uid=uid, course=course, provider=body['provider'], code=secrets.token_hex(8),
                             key=None, expires=time.time()+300, turns=[])
                 if profile:
                     room.update(code=None, key=secrets.token_urlsafe(32), expires=time.time()+3600,
                                 profile=profile, directory=options.get(provider), choice=active, revision=self.services.settings.revision)
+                if study:
+                    # The worker's first call to native() waits for this lock. Publish only a valid turn.
+                    self._ask(room, body, port)
+                    self.rooms[sid] = room
+                    return self._study_status(room, active, options)
                 self.rooms[sid] = room
             elif action not in ('status', 'ask', 'cancel'):
                 raise ValidationError('未知操作')
@@ -115,25 +186,7 @@ class CourseAgent:
                         raise ValidationError('本机配置已变更，请结束会话并重新连接')
                     if t and t['state'] in ACTIVE:
                         raise ConflictError('上一轮仍在进行中')
-                    if body.get('skill') not in SKILLS:
-                        raise ValidationError('请选择助手任务')
-                    context = {}
-                    selected = body.get('recordId')
-                    if selected:
-                        catalog = self.repo.catalog(uid)
-                        record = next((r for r in catalog['deadlines'] + catalog['materials']
-                                       if r['courseId'] == body['courseId'] and r['id'] == selected), None)
-                        if not record:
-                            raise ValidationError('资料不属于当前课程')
-                        context = dict(title=record['title'], recordId=selected, kind=record['kind'])
-                    room['turns'].append(dict(id=secrets.token_hex(8), skill=body['skill'], started=time.time(),
-                        context=context, question=text(body, 'question', 3000), state='queued',
-                        answer='', log=[], sources={}))
-                    room['turns'] = room['turns'][-12:]
-                    if room.get('profile'):
-                        worker = api_turn if room['provider'] == 'api' else local_agent.run_turn
-                        threading.Thread(target=worker, daemon=True, args=(
-                            self, room['profile'], room['provider'], port, room['key'], latest(room)['id'])).start()
+                    self._ask(room, body, port)
             return dict(**available, local=bool(room.get('profile')),
                         course=room['course'], provider=room['provider'], code=room['code'],
                         connected=bool(room['key']), expires=room['expires'], turns=deepcopy(room['turns']))
@@ -152,7 +205,7 @@ class CourseAgent:
             sid, room = match
             with closing(self.repo.connect()) as db:
                 if not db.execute('SELECT 1 FROM sessions WHERE token_hash=? AND user_id=? AND expires_at>?',
-                                  (sid, room['uid'], time.time())).fetchone():
+                                  (sid[0], room['uid'], time.time())).fetchone():
                     self.rooms.pop(sid, None)
                     raise ValidationError('请重新登录课迹')
             if pairing:
@@ -191,7 +244,12 @@ class CourseAgent:
                 refs = set(re.findall(r'\[(S[0-9]+)\]', answer))
                 if not refs or not refs.issubset(t['sources']):
                     raise ValidationError('请先查询本轮来源并用 [S1] 等实际返回的编号引用')
-                t.update(answer=answer, state='done', sources={k:v for k,v in t['sources'].items() if k in refs})
+                sources = {k:v for k,v in t['sources'].items() if k in refs}
+                if t.get('product'):
+                    t['studyId'] = self.study.publish(room['uid'], room['course']['id'], t, answer, sources)
+                    if t['product'] == 'quiz' and t['studyId']:
+                        answer, sources = '模拟卷已保存，交卷后可核对答案和解析。', {}
+                t.update(answer=answer, state='done', sources=sources)
                 return {'saved': True}
             if len(t['log']) >= 36:
                 raise ValidationError('已达本轮调用上限，请整理现有依据')

@@ -134,7 +134,7 @@ const sourceSummary = chapter => {
               <button @click="visit(c, '/materials')">资料 {{ c.files }}</button>
               <button @click="visit(c, '/replay')">{{ c.lectures ? '课堂实录 ' + c.lectures + ' 讲' : '回放' }}</button>
               <button @click="openAgent({ skill:'course-qa', courseId:c.id })">问答</button>
-              <button @click="openAgent({ skill:'exam-preparation', courseId:c.id })">备考</button>
+              <button @click="push('/practice?course=' + encodeURIComponent(c.id))">备考</button>
             </div>
           </article>
         </section>

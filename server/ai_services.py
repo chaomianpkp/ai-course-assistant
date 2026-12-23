@@ -164,7 +164,10 @@ def api_turn(agent, client, provider, port, key, turn):
             content = client._request('/chat/completions', body)['choices'][0]['message']['content']
             result = json.loads(content.strip().removeprefix('```json').removesuffix('```'))
             if 'answer' in result:
-                call('publish_answer', answer=result['answer'])
+                answer = result['answer']
+                if task.get('product') == 'quiz' and isinstance(answer, dict):
+                    answer = json.dumps(answer, ensure_ascii=False)
+                call('publish_answer', answer=answer)
                 return
             name = result['tool']
             args = result.get('args', {})

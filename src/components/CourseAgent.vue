@@ -5,6 +5,9 @@ import { useRouter } from '../router'
 import { usePlatform } from '../composables/usePlatform'
 
 const showHelp = inject('showHelp')
+const emit = defineEmits(['saved'])
+const product = ref('')
+const formats = { draft:'作业草稿', quiz:'模拟卷', outline:'复习大纲' }
 const { data } = useCourseStore()
 const { state } = usePlatform()
 const { push } = useRouter()
@@ -46,6 +49,7 @@ watch(() => state.courseId, () => {
   preselect()
 })
 watch(courseId, () => { recordId.value = ''; question.value = '' }, { flush:'sync' })
+watch([skill, recordId], () => { product.value = '' }, {flush:'sync'})
 function applyRequest() {
   const target = requested.value
   if (!target || conflict.value || active.value || editing.value || question.value.trim()) return
@@ -53,6 +57,8 @@ function applyRequest() {
   if (!room.value.connected) return
   skill.value = target.skill
   recordId.value = target.recordId || ''
+  product.value = target.product || ''
+  question.value = target.question || ''
   requested.value = null
 }
 function start(context) {
@@ -74,7 +80,7 @@ async function sync(action = 'status') {
   try {
     const next = await client(action, {
       ...['pair', 'launch'].includes(action) ? { provider:provider.value } : {},
-      ...action === 'ask' ? { skill:skill.value, recordId:recordId.value, question:question.value } : {},
+      ...action === 'ask' ? { skill:skill.value, recordId:recordId.value, question:question.value, product:product.value } : {},
       ...action === 'cancel' ? { turn:prev?.id } : {},
     })
     if (id !== seq) return
@@ -90,7 +96,11 @@ async function sync(action = 'status') {
     room.value = next
     if (next.course) courseId.value = next.course.id
     if (action === 'clear' || next.connected) applyRequest()
-    if (action === 'ask') question.value = ''
+    if (action === 'ask') {
+      question.value = ''
+      product.value = ''
+    }
+    if (last.value?.studyId && last.value.studyId !== prev?.studyId) emit('saved')
     if (action === 'clear') disconnecting.value = false
     const changed = prev?.state !== last.value?.state || prev?.log.length !== last.value?.log.length
     if (changed && !editing.value) {
@@ -101,12 +111,14 @@ async function sync(action = 'status') {
     if (id === seq) error.value = e.message
   } finally { if (id === seq) busy.value = false }
 }
-watch(open, visible => {
+watch(() => open.value || active.value, polling => {
   clearInterval(timer)
+  if (polling) timer = setInterval(() => { if (!document.hidden && room.value.course) sync() }, 1400)
+})
+watch(open, visible => {
   if (visible) {
     if (!room.value.course) preselect()
     sync()
-    timer = setInterval(() => { if (!document.hidden && room.value.course) sync() }, 1400)
   } else if (!busy.value && (!room.value.course || conflict.value)) {
     requested.value = null
   }
@@ -115,6 +127,10 @@ onUnmounted(() => { clearInterval(timer); seq++ })
 async function copy(value) {
   try { await navigator.clipboard.writeText(value); hint.value = '已复制。' }
   catch { error.value = '复制失败，请手动选择文字。' }
+}
+function openStudy(turn) {
+  open.value = false
+  push((turn.product === 'draft' ? '/homework' : '/practice') + '?id=' + turn.studyId)
 }
 function startEdit(turn) {
   editing.value = turn.id
@@ -137,7 +153,7 @@ function save() {
 
 <template>
   <button class="agent-launch" type="button" :aria-expanded="open" @click="open = !open">
-    <span aria-hidden="true">✦</span> 课程助手
+    <span aria-hidden="true">✦</span> 课程助手<span v-if="!open && active"> · 处理中</span>
   </button>
   <Teleport to="body">
     <aside v-if="open" class="agent-panel" aria-label="课程助手" @keydown.esc="open=false">
@@ -207,13 +223,14 @@ function save() {
               <p v-if="t.error" class="warning">{{ t.error }}</p>
               <template v-if="t.state==='done'">
                 <div class="answer">{{ t.answer }}</div>
-                <details><summary>查看来源 · {{ Object.keys(t.sources).length }}</summary>
+                <button v-if="t.studyId" class="primary" @click="openStudy(t)">{{ t.product === 'quiz' ? '开始答题' : t.product === 'outline' ? '查看复习大纲' : '查看作业记录' }}</button>
+                <details v-if="Object.keys(t.sources).length"><summary>查看来源 · {{ Object.keys(t.sources).length }}</summary>
                   <div v-for="(s,k) in t.sources" :key="k" class="source">
                     <b>[{{ k }}] {{ sourceLabel(s) }}</b><p>{{ s.excerpt }}</p>
                     <a v-if="s.fileId" :href="'/api/records/'+s.recordId+'/files/'+s.fileId" class="cite">下载原件</a>
                   </div>
                 </details>
-                <button v-if="!editing" class="text-btn" @click="startEdit(t)">核对与导出</button>
+                <button v-if="!editing && !(t.studyId && t.product==='quiz')" class="text-btn" @click="startEdit(t)">核对与导出</button>
                 <template v-if="editing===t.id">
                   <textarea v-model="draft" aria-label="修改草稿" rows="8"></textarea>
                   <button class="primary" :disabled="!draft.trim()" @click="save">保存 Markdown</button>
@@ -230,6 +247,17 @@ function save() {
                 <option v-for="r in records" :key="r.id" :value="r.id">{{ r.category || '作业' }} · {{ r.title }}</option>
               </select>
             </div>
+            <label v-if="skill === 'exam-preparation' || skill === 'homework-assistant'">生成结果
+              <select v-model="product" aria-label="生成结果">
+                <option value="">仅在会话中回答</option>
+                <template v-if="skill === 'exam-preparation'">
+                  <option value="outline">保存为复习大纲</option>
+                  <option value="quiz">保存为单选模拟卷</option>
+                </template>
+                <option v-else-if="records.some(r => r.id === recordId && (r.kind === 'deadline' || r.category === '作业要求'))" value="draft">保存为作业草稿</option>
+              </select>
+            </label>
+            <small v-if="product">发送后，{{ formats[product] }}和引用会保存在当前课程，供你核对。</small>
             <textarea v-model="question" rows="3" maxlength="3000" aria-label="提问" :placeholder="skills[skill][1]"></textarea>
             <div class="send">
               <small>{{ room.provider === 'api' ? '自定义 API' : room.local ? '本机自动运行 · 无需终端' : isClaude ? 'Claude Code 自动接收 · 请保持终端打开' : '发送后由本机 Codex 处理' }}</small>

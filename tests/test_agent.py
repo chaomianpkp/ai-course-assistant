@@ -296,3 +296,206 @@ class AgentTests(unittest.TestCase):
             self.assertFalse(self.web('status')['connected'])
             self.assertTrue(profile.is_dir())
             self.assertEqual(update('configure',directory='~/.codex-school')['active'],'')
+
+    def study_call(self, item='', data=None, status=200, headers=None):
+        path = self.base + '/api/study' + ('/' + item if item else '')
+        req = Request(path, None if data is None else json.dumps(data).encode(),
+                      headers={'Content-Type': 'application/json', **(self.auth if headers is None else headers)},
+                      method='GET' if data is None else 'PATCH')
+        try:
+            response = urlopen(req, timeout=5)
+        except HTTPError as exc:
+            response = exc
+        with closing(response):
+            out = json.load(response)
+            self.assertEqual(response.code, status, out)
+            return out
+
+    def start_study(self, product, record=''):
+        if not hasattr(self, 'header'):
+            self.web('cancel', turn=self.pair())
+        skill = 'homework-assistant' if product == 'draft' else 'exam-preparation'
+        turn = self.web('ask', skill=skill, question='复习计划', recordId=record, product=product)['turns'][-1]['id']
+        info = self.native('get_request', turn=turn)
+        self.assertIn('本轮交付要求', info['instructions'])
+        self.native('search_materials', turn=turn)
+        return turn
+
+    def homework_id(self):
+        return self.repo.save_homework(self.uid, dict(courseId='one', title='读书报告',
+            due='2026-12-26T12:00:00+08:00', confirmed=True, submission='在线', requirements='概述第一章'))['id']
+
+    def test_draft_edits_confirmations_and_account_boundaries(self):
+        record = self.homework_id()
+        turn = self.start_study('draft', record)
+        self.native('publish_answer', 400, turn=turn, answer='未读取作业要求 [S1]')
+        self.native('list_assignments', turn=turn)
+        self.native('publish_answer', 400, turn=turn, answer='引言 [S1]\n\n缺少依据')
+        self.native('publish_answer', turn=turn, answer='第一段 [S1]')
+        item = self.web('status')['turns'][-1]['studyId']
+        self.assertIsNone(self.study_call(item)['confirmedAt'])
+        other = login(self.base, 'other@example.edu')
+        self.study_call(item, headers={}, status=401)
+        self.study_call(item, headers=other, status=404)
+        self.study_call(item, {'action':'confirm'}, headers=other, status=404)
+        self.assertEqual(self.study_call(headers=other)['items'], [])
+        self.study_call(item, {'action':'confirm'})
+        confirmed = self.study_call(item)
+        self.assertTrue(confirmed['confirmedAt'])
+        self.study_call(item, {'action':'edit', 'content':'更新 [S99]'}, 400)
+        edit = {'action':'edit', 'content':'修订内容 [S1]'}
+        new = self.study_call(item, edit)['id']
+        self.study_call(item, edit, 409)
+        self.study_call(item, {'action':'confirm'}, 409)
+        self.web('clear')
+        self.assertEqual(self.study_call(item), confirmed)
+        detail = self.study_call(new)
+        self.assertEqual(detail['version'], 2)
+        self.assertIsNone(detail['confirmedAt'])
+        self.assertEqual(detail['sources']['S1']['excerpt'], 'sample one')
+        self.assertFalse(self.repo.catalog(self.uid)['deadlines'][0]['done'])
+        self.repo.save_homework(self.uid, dict(courseId='one', title='读书报告',
+            due='2026-12-26T12:00:00+08:00', confirmed=True, submission='在线',
+            requirements='要求变更', baseVersion=1), record)
+        self.study_call(new, {'action':'confirm'}, 409)
+
+    def test_missing_materials_do_not_become_a_confirmable_draft(self):
+        turn = self.start_study('draft', self.homework_id())
+        self.native('publish_answer', turn=turn, answer='材料不足，请补充实验数据 [S1]')
+        item = self.study_call()['items'][0]
+        self.assertEqual(item['kind'], 'gap')
+        self.study_call(item['id'], dict(action='confirm'), 400)
+        self.web('ask', 400, skill='homework-assistant', question='草稿', product='draft')
+        self.web('ask', 400, skill='course-qa', question='模拟卷', product='quiz')
+        self.web('ask', 400, skill='homework-assistant', question='草稿', product='draft', recordId=self.ids['one'])
+
+    def test_quiz_grading_repeat_attempts_and_invalid_papers(self):
+        turn = self.start_study('quiz')
+        q = dict(prompt='选出首字母', options=['a', 'b', 'c', 'd'], answer='A', explanation='第一项 [S1]')
+        for invalid in (dict(q, options=['a']*4), dict(q, answer='F'), dict(q, explanation='缺少依据'),
+                        dict(q, explanation='伪造 [S7]'), dict(q, score=90)):
+            self.native('publish_answer', 400, turn=turn,
+                        answer=json.dumps(dict(title='练习', questions=[q, invalid]), ensure_ascii=False))
+        self.assertEqual(self.study_call()['items'], [])
+        valid = dict(title='练习', questions=[q, dict(q, prompt='选末项', answer='D', explanation='末项 [S1]')])
+        self.native('publish_answer', turn=turn, answer=json.dumps(valid, ensure_ascii=False))
+        self.assertNotIn('第一项', json.dumps(self.web('status'), ensure_ascii=False))
+        item = self.study_call()['items'][0]['id']
+        self.assertNotIn('answer', self.study_call(item)['questions'][0])
+        submit = dict(action='submit', attemptId='a'*36, answers=['A', 'B'])
+        for bad in (dict(submit, answers=[True,'A']), dict(submit, answers=['A']), dict(submit, score=100)):
+            self.study_call(item, bad, 400)
+        self.study_call(item, submit)
+        self.study_call(item, submit)
+        self.study_call(item, dict(submit, answers=['A','D']), 409)
+        self.study_call(item, dict(submit, attemptId='b'*36, answers=['A','D']))
+        detail = self.study_call(item)
+        self.assertEqual([a['correct'] for a in detail['attempts']], [2,1])
+        self.assertEqual(detail['questions'][0]['explanation'], '第一项 [S1]')
+        other = login(self.base, 'another@example.edu')
+        self.study_call(item, submit, 404, headers=other)
+        from server.repository import delete_account_data
+        with closing(self.repo.connect()) as db, db:
+            removed = delete_account_data(db, self.uid)
+            self.assertEqual(removed['study_items'], 1)
+            self.assertEqual(removed['study_attempts'], 2)
+
+    def test_synced_requirements_changing_invalidates_the_matching_draft(self):
+        source = dict(title='作业页', url='https://example.org/one/task')
+        requirement = dict(title='实验', category='作业要求', content='原要求', source=source)
+        bundle = dict(course=dict(id='one', name='one'), materials=[requirement],
+                      deadlines=[dict(title='实验', due='2026-12-28T12:00:00+08:00', source=source)])
+        saved = self.repo.save_import(self.uid, CourseImport.parse(bundle))
+        turn = self.start_study('draft', saved['materials'][0]['id'])
+        self.native('list_assignments', turn=turn)
+        self.native('publish_answer', turn=turn, answer='初稿 [S1]')
+        item = self.study_call()['items'][0]
+        self.assertEqual(item['recordId'], self.repo.catalog(self.uid)['deadlines'][0]['id'])
+        self.assertTrue(self.study_call(item['id'])['current'])
+        requirement['content'] = '补充一份实验报告'
+        self.repo.save_import(self.uid, CourseImport.parse(bundle))
+        self.assertFalse(self.study_call(item['id'])['current'])
+        self.study_call(item['id'], {'action':'confirm'}, 409)
+
+    def test_custom_api_quiz_requires_real_sources_and_hides_answers(self):
+        from server.ai_services import Services, api_turn
+        from unittest.mock import Mock
+
+        client = Mock(model='mock', json_mode=True)
+        done = threading.Event()
+
+        def run(*args):
+            try:
+                api_turn(*args)
+            finally:
+                done.set()
+
+        def reply(**result):
+            return {'choices': [{'message': {'content': json.dumps(result)}}]}
+
+        with patch.object(Services, 'current', return_value='api'), patch.object(Services, 'api', return_value=client), \
+                patch('server.agent.api_turn', run):
+            self.web('launch', provider='api')
+            for ref, expected in [('S9', 'failed'), ('S1', 'done')]:
+                done.clear()
+                quiz = dict(title='练习', questions=[dict(prompt='选第一项', options=['甲', '乙', '丙', '丁'],
+                                                      answer='A', explanation=f'甲排第一 [{ref}]')])
+                client._request.side_effect = [reply(tool='search_materials', args={}), reply(answer=quiz)]
+                self.web('ask', skill='exam-preparation', product='quiz', question='出题')
+                self.assertTrue(done.wait(3))
+                turn = self.web('status')['turns'][-1]
+                self.assertEqual(turn['state'], expected)
+                self.assertNotIn('甲排第一', json.dumps(turn, ensure_ascii=False))
+                if expected == 'failed':
+                    self.assertEqual(self.study_call()['items'], [])
+                else:
+                    self.assertNotIn('explanation', self.study_call(turn['studyId'])['questions'][0])
+
+    def test_direct_study_is_separate_from_chat_and_does_not_publish_late_results(self):
+        from server.ai_services import Services
+        from queue import Queue
+
+        chat = self.pair()
+        self.native('get_request', turn=chat)
+        payload = dict(product='outline', skill='exam-preparation', question='课前复习', provider='claude')
+        self.web('generate', 400, **payload)
+        self.assertFalse(self.web('study-status')['ready'])
+        workers = Queue()
+        with patch.object(Services, 'current', return_value='claude'), \
+                patch('server.local_agent.profiles', return_value={'claude': '~/demo'}), \
+                patch('server.local_agent.prepare', return_value=('claude', {})), \
+                patch('server.local_agent.run_turn', side_effect=lambda *args: workers.put(args)):
+            self.web('generate', 400, **dict(payload, product=''))
+            self.web('generate', 400, **dict(payload, provider='codex'))
+            self.web('generate', 400, **dict(payload, recordId=self.ids['two']))
+            self.assertNotIn('task', self.web('study-status'))
+            task = self.web('generate', **payload)['task']
+            self.assertEqual(task['state'], 'queued')
+            first = workers.get(timeout=2)
+            self.web('generate', 409, **payload)
+            self.web('study-cancel', 409, turn='stale')
+            self.assertEqual(self.web('study-status')['task']['id'], task['id'])
+            other = login(self.base, 'study-other@example.edu')
+            self.assertNotIn('task', self.post('/api/agent', {'action':'study-status'}, other))
+            self.assertEqual(self.web('study-cancel', turn=task['id'])['task']['state'], 'cancelled')
+            self.post('/api/agent/native', dict(name='publish_answer', args=dict(turn=task['id'], answer='迟到 [S1]')),
+                      {'X-Keji-Agent':first[-2]}, 400)
+            self.assertEqual(self.study_call()['items'], [])
+            second = self.post('/api/agent', dict(payload, courseId='two', action='generate'))['task']
+            key = workers.get(timeout=2)[-2]
+            self.assertNotEqual(first[-2], key)
+
+            def call(name, **args):
+                return self.post('/api/agent/native', dict(name=name, args=dict(turn=second['id'], **args)),
+                                 {'X-Keji-Agent':key})
+
+            info = call('get_request')
+            self.assertEqual(info['course'], 'two')
+            self.assertEqual(info['previous'], [])
+            self.assertEqual(call('search_materials')['items'][0]['text'], 'sample two')
+            call('publish_answer', answer='第二门课 [S1]')
+            status = self.web('study-status')
+            self.assertNotIn(key, json.dumps(status))
+            self.assertEqual(self.study_call(status['task']['studyId'])['courseId'], 'two')
+            self.assertEqual(self.web('status')['turns'][-1]['id'], chat)
+            self.assertEqual(self.native('poll')['state'], 'working')

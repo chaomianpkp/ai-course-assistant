@@ -9,11 +9,11 @@ import sqlite3
 
 from server.domain import ConflictError, ValidationError, parse_homework, text
 
-# Every table that holds one student's course data, keyed by user_id.
-ACCOUNT_TABLES = ('courses', 'records', 'history', 'student_state', 'course_sync', 'imports',
-                  'replays', 'replay_versions', 'replay_frames', 'replay_jobs', 'learning_tasks', 'material_files')
-# The same tables written before accounts existed. They are kept under legacy_* and are never read by the app.
-LEGACY_TABLES = ACCOUNT_TABLES
+# Single-user tables from before account isolation. Keep their rows under legacy_*.
+LEGACY_TABLES = ('courses', 'records', 'history', 'student_state', 'course_sync', 'imports',
+                 'replays', 'replay_versions', 'replay_frames', 'replay_jobs', 'learning_tasks', 'material_files')
+# All student-owned course data must also be included in account cleanup.
+ACCOUNT_TABLES = LEGACY_TABLES + ('study_items', 'study_attempts')
 
 
 def _table_exists(db, table):

@@ -52,6 +52,10 @@ sequenceDiagram
 |PATCH|`/api/replays/:id/summary`|`{baseVersion,chapters}`；新建人工编辑版本，旧版本冲突返回 409|
 |POST|`/api/replays/:id/tasks`|`{confirmed:true,version,chapterIds:["p1"]}`；每讲最多一条，重复返回同一任务|
 |PATCH|`/api/tasks/:id`|`{done:true或false}`；保存独立完成状态|
+|POST|`/api/agent`|课程助手的连接、提问和状态。可选 `product` 见[学习记录](#作业与备考学习记录)|
+|GET|`/api/study`|当前学生的学习记录索引 `{items}`，按生成时间倒序|
+|GET|`/api/study/:id`|本人的草稿、缺口、大纲或模拟卷详情，含可见的引用和历史答卷|
+|PATCH|`/api/study/:id`|编辑或确认草稿、提交模拟答案，返回记录编号|
 |GET|`/api/catalog`|原课程资料、课表、截止，加 `replays` 与 `tasks`|
 
 导入对象：`courseId`、`title`、`filename`、`content` 必填；`sourceUrl`、`durationSeconds` 可选。必须先有课程。字幕限 UTF-8、5 MiB、10000 段、单段 10000 字、时间递增且在 24 小时内；给出媒体总时长时，所有字幕必须位于该时长内。不填总时长时显示“字幕覆盖到”，不冒称真实视频时长。
@@ -71,6 +75,38 @@ sequenceDiagram
 - `POST /api/speech/transcribe?language=zh` 接收 `Content-Type: audio/wav` 的单声道 16 kHz、16 位 PCM，单次最多 60 秒。可选语言为 `zh/en/ja/ko/auto`，省略时自动检测。返回 `{"cues":[{"start":0.0,"end":1.2,"text":"…"}]}`，时间相对本次片段，静音返回空数组。音频临时文件在请求结束后清理，结果经用户确认后才写入回放。引擎不可用或正在处理另一段语音时返回 503。
 - 页面把视频交给 `POST /api/speech/media`（`application/octet-stream`，最大 2GB）。服务用随语音组件准备的 ffmpeg 抽出 16 kHz 单声道音轨，返回 `{id,duration}`。随后一次 `POST /api/speech/media/{id}/transcribe?language=zh&start=0&end=` 识别所选时段：服务按 30 秒窗口调用本机 SenseVoice，每批最多 8 个等长窗口，末尾不足 30 秒的片段单独处理，返回音轨上的绝对时间。`end` 省略时识别到音轨结束。`DELETE /api/speech/media/{id}` 删除临时文件。未准备 ffmpeg 或语音引擎时返回 503。Windows x64 运行 `python tools/prepare_speech.py`，macOS arm64 和 x86_64 先安装 FFmpeg 再运行 `python3 tools/prepare_speech.py`。其他系统可设置 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL`、`KEJI_SENSEVOICE_TOKENS` 和 `KEJI_FFMPEG`。
 - `POST /api/replays/{id}/captions` 接收 `{filename,content}`，为原始画面回放补充带时间的 SRT/VTT。按原选段筛选字幕，在同一事务中保存字幕记录并建立联合回放。首次返回 201，同内容重试返回已有联合回放和 200。
+
+### 作业与备考学习记录
+
+作业与备考页面直接调用 `POST /api/agent`。页面只在学生点击生成时提交任务，状态查询不会调用模型。
+
+| action | 参数与结果 |
+| --- | --- |
+| `study-status` | 无需指定课程。返回当前登录会话的 `{selected,ready,task?}`，分别表示当前服务、是否配置和最近一次生成任务 |
+| `generate` | 传 `courseId`、与当前选择一致的 `provider`、`skill`、`product`、`question` 以及可选的 `recordId`。返回同样的状态对象。每个登录会话同时限一个独立生成任务，重复提交进行中的任务返回 409 |
+| `study-cancel` | 传 `turn` 对应该任务的 `id`。编号过期返回 409。取消后拒收迟到结果，不撤销已完成的写入 |
+
+`task` 含 `id, courseId, recordId, provider, product, state, log`。状态为 `queued`、`working`、`done`、`failed` 或 `cancelled`。成功保存后提供 `studyId`，失败提供 `error`。备考资料不足时返回 `message`，不保存空卷。状态查询不提供答案、连接密钥或其他会话内容。
+
+课程助手面板保留手动流程。在已连接的课程会话中提问传 `action="ask"`、`courseId`、`skill`、`question`，可选 `recordId` 和 `product`。省略 `product` 或传空串只保留会话回答。保存成功后 `action="status"` 返回的对应轮次包含 `studyId`，清空会话不删除学习记录。
+
+| product | skill | 保存条件 |
+| --- | --- | --- |
+| `draft` | `homework-assistant` | 必须指定本课程截止项或作业要求的 `recordId`。查阅所选作业后生成，每个空行分隔的段落都要引用本轮来源。以「材料不足」或「缺少材料」开头的回答保存为 `gap`，只能查看 |
+| `outline` | `exam-preparation` | 按本课资料生成带来源的大纲 |
+| `quiz` | `exam-preparation` | 模型交回 `{title,questions:[{prompt,options,answer,explanation}]}`。1 至 20 道单选题，每题四个不同选项，正确答案为 A 至 D，每题解析必须附本轮引用 |
+
+助手的 `publish_answer` 只接收本轮已检索的 `[S1]` 等编号。服务端按编号保存资料摘录、页码或字幕时间。备考资料不足时只显示说明。模拟卷在会话中仅显示已保存提示。学生首次交卷前，详情只提供题干、选项和空的来源集合，交卷后显示答案、解析、来源与历次答卷。
+
+索引项含 `id, courseId, kind, recordId, title, version, createdAt, confirmedAt, attempts`，其中 `attempts` 是答卷次数。详情含正文 `content`、来源映射 `sources`，草稿另有要求是否有效的 `current`，模拟卷的 `attempts` 为最新在前的答卷数组。以下为 `PATCH /api/study/:id` 的请求体。
+
+| 请求体 | 行为 |
+| --- | --- |
+| `{"action":"edit","content":"修订内容 [S1]"}` | 逐段核对该草稿的来源编号，正文最长 16000 字。返回新版本的 `{id}`，保留旧版及其确认时间 |
+| `{"action":"confirm"}` | 只记录本版首次确认时间，返回原 `{id}`。不改变作业完成标记，不发送到教学网 |
+| `{"action":"submit","attemptId":"36a26395-3a48-4447-802c-5417e0141461","answers":["B","D"]}` | 每次新练习使用独立编号，按题目顺序交齐选项。服务端计算 `correct`，返回 `{id,attemptId}`。同编号同答案重复提交只记一次 |
+
+只有最新草稿可以编辑、确认。草稿已更新、原作业或关联要求版本已变化、提交编号相同而答案不同时返回 409。格式或操作无效返回 400。其他学生的记录和不存在的记录均返回 404。管理端清除学生数据时一并清除学习记录和答卷。
 
 ### 长字幕整理
 

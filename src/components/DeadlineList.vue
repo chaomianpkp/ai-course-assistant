@@ -1,12 +1,13 @@
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useCourseStore } from '../composables/useCourseStore'
 import { finished, submitted, statusLabels } from '../utils/deadlines'
 import { beijingMinute, deadlineStatus } from '../utils/homework'
+import { useRouter } from '../router'
 import HomeworkEditor from './HomeworkEditor.vue'
 
 const { data, history, setDone } = useCourseStore()
-const openAgent = inject('openAgent')
+const { push } = useRouter()
 const props = defineProps({ assignments: { type: Array, required: true } })
 const filter = defineModel('filter', { type:String, required:true })
 const editing = ref(null)
@@ -131,7 +132,7 @@ async function showHistory(item, details) {
               <div class="controls">
                 <button v-if="item.manual" class="cite" @click="open(item)">更新作业</button>
                 <a v-else class="cite" :href="item.source.url" target="_blank" rel="noopener noreferrer">核对原始要求 ↗</a>
-                <button class="cite" @click="openAgent({ skill:'homework-assistant', courseId:item.courseId, recordId:item.id, title:item.title })">✦ 作业辅导</button>
+                <button class="cite" @click="push('/homework?course=' + encodeURIComponent(item.courseId) + '&amp;record=' + item.id)">✦ 作业辅导</button>
               </div>
             </div>
             <details v-if="item.manual" @toggle="$event.target.open ? expanded.add(item.id) : expanded.delete(item.id)">

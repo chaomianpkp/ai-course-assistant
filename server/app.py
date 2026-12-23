@@ -140,6 +140,11 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(200, materials.status(self.user['id']))
             if path == '/api/catalog/revision':
                 return self.json_response(200, {'revision': repository.revision(self.user['id']), 'userId': self.user['id']})
+            if path == '/api/study':
+                return self.json_response(200, {'items': agent.study.list(self.user['id'])})
+            study = re.fullmatch(r'/api/study/([a-f0-9]{24})', path)
+            if study:
+                return self.json_response(200, agent.study.detail(self.user['id'], study[1]))
             if path == '/api/catalog':
                 user = self.user['id']
                 revision = repository.revision(user)
@@ -468,6 +473,9 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 summary_match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/summary', path)
                 body = self.read_body()
                 homework = re.fullmatch(r'/api/homework/([a-f0-9]{24})', path)
+                study = re.fullmatch(r'/api/study/([a-f0-9]{24})', path)
+                if study:
+                    return self.json_response(200, agent.study.update(self.user['id'], study[1], body))
                 if homework:
                     return self.json_response(200, repository.save_homework(self.user['id'], body, homework[1]))
                 if summary_match:

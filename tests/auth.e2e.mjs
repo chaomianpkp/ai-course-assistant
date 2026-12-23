@@ -1,3 +1,4 @@
+import { checkStudy } from './study-flow.mjs'
 import { checkAgent } from './agent-flow.mjs'
 import { loginStudent } from './e2e-support.mjs'
 import { checkHomework } from './homework-flow.mjs'
@@ -17,7 +18,8 @@ const work = await mkdtemp(path.join(root, '.runtime', 'auth-e2e-'))
 const port = Number(process.env.KEJI_AUTH_E2E_PORT || 8768)
 const base = `http://127.0.0.1:${port}`
 const python = process.env.KEJI_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
-const server = spawn(python, ['server/app.py', '--port', String(port), '--db', path.join(work, 'test.sqlite3')], { cwd: root, windowsHide: true, stdio: 'pipe' })
+const server = spawn(python, ['server/app.py', '--port', String(port), '--db', path.join(work, 'test.sqlite3')], { cwd: root, windowsHide: true, stdio: 'pipe',
+  env: { ...process.env, KEJI_AI_BASE_URL:'', KEJI_AI_API_KEY:'', KEJI_AI_MODEL:'' } })
 let serverLog = ''
 server.stdout.on('data', data => { serverLog += data })
 server.stderr.on('data', data => { serverLog += data })
@@ -286,6 +288,7 @@ try {
 
   await checkHomework(browser, base, check)
   await checkAgent(browser, base, check)
+  await checkStudy(browser, base, check)
   await check('返回长资料列表还原搜索和位置，退出账号后不向下一位学生还原', async () => {
     const tab = await browser.newPage({ viewport: { width:1280, height:800 } })
     tab.setDefaultTimeout(6000)
