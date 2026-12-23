@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
+  "message_serialization": "structured_clone",
   "name": "课迹 · 教学网导入助手",
-  "version": "0.11.0",
+  "version": "0.14.0",
   "description": "点击后采集当前北大教学网课程的通知、作业、课件和课堂实录目录，确认后把附件保存到本机课迹。可用 PKU Art 下载所选回放。",
   "permissions": [
     "activeTab",
@@ -12,7 +13,7 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "导入当前教学网课程 · 0.11"
+    "default_title": "导入当前教学网课程 · 0.14.0"
   },
   "minimum_chrome_version": "111",
   "content_scripts": [
@@ -38,6 +39,23 @@
         "auto.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "vault.js",
+        "campus-bridge.js",
+        "recording-bridge.js"
+      ],
+      "run_at": "document_start"
     }
-  ]
+  ],
+  "optional_host_permissions": [
+    "https://iaaa.pku.edu.cn/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
 }

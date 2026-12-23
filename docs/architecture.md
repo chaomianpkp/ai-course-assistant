@@ -28,7 +28,7 @@
 
 扩展的 `recordings.js` 按页读取课堂实录，完整目录随教学网快照存入 `course_sync`。同一账号、课程、上课时间和标题生成稳定编号。尚未转写的课次不创建回放、生成任务或学习任务。接口见[资料导入](stage2/interface-contract.md#课堂实录目录)。
 
-选讲时，`RecordingCatalog.vue` 打开固定教学网站点的目录，`transfer.js` 在该标签页内重新匹配课次。仅接受来自该窗口、当前阶段指定学校来源的消息，文件通过浏览器传给课迹页面，复用本机转写和摘要接口。课迹向自己打开的标签发送 `keji-start`，`auto.js` 核对消息来自打开者且来源为 `http://127.0.0.1` 后自动运行，在目录页和播放器页各启动一次。自动步骤没有响应时，用户仍可分别点击插件。服务端不代理任意下载地址。北大播放器的回放是加密的 HLS 分段视频。`playback.js` 在播放器页的主环境记下播放器取得的本讲信息，`transfer.js` 通过 DOM 事件读取并校验地址属于 `pku.edu.cn`，再调用 `vendor/pku-art/hls.js` 下载、解密并合并为 TS。该文件由 `tools/sync_pku_art.py` 从 PKU Art 的固定 commit 生成，扩展只替换它的保存方式。播放地址和密钥留在播放器页，课迹只收到进度数字和合并后的文件。站点限制见[扩展说明](../browser-extension/README.md#按需获取课堂实录)。
+学生点击选讲按钮后，`recording-bridge.js` 在已登录的本机课迹页面接收本次请求。`background.js` 只在同一窗口新建静音的后台标签，目标由固定目录地址和课程编号构造。`auto.js` 在目录页和播放器页向扩展请求本讲信息，扩展校验标签、页面来源、文档和处理阶段。`transfer.js` 重新匹配课次，文件经扩展连接交给发起页。支持结构化克隆时传递 Blob，否则按块确认传输。取消或发起页断开时关闭对应后台标签。`useRecordingTask.js` 在课迹标签内保持任务，复用本机转写和摘要接口。服务端不代理任意下载地址。北大播放器的回放是加密的 HLS 分段视频。`playback.js` 在播放器页的主环境记下播放器取得的本讲信息，`transfer.js` 通过 DOM 事件读取并校验地址属于 `pku.edu.cn`，再调用 `vendor/pku-art/hls.js` 下载、解密并合并为 TS。该文件由 `tools/sync_pku_art.py` 从 PKU Art 的固定 commit 生成，扩展只替换它的保存方式。播放地址和密钥留在播放器页，课迹只收到进度数字和合并后的文件。站点限制见[扩展说明](../browser-extension/README.md#按需获取课堂实录)。
 
 ## 本机字幕识别
 

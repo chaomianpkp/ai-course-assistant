@@ -1,9 +1,10 @@
 <script setup>
-import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
+import { inject, ref, computed, watch, onUnmounted, nextTick } from 'vue'
 import { request, useCourseStore } from '../composables/useCourseStore'
 import { useRouter } from '../router'
 import { usePlatform } from '../composables/usePlatform'
 
+const showHelp = inject('showHelp')
 const { data } = useCourseStore()
 const { state } = usePlatform()
 const { push } = useRouter()
@@ -22,6 +23,9 @@ const open = ref(false), provider = ref('codex'), courseId = ref(''), skill = re
 const recordId = ref(''), question = ref(''), room = ref({}), busy = ref(false)
 const error = ref(''), hint = ref(''), feed = ref(null), disconnecting = ref(false)
 const editing = ref(''), draft = ref('')
+const requested = ref(null)
+const conflict = computed(() => requested.value && room.value.course && requested.value.courseId !== room.value.course.id)
+const targetName = computed(() => data.courses.find(c => c.id === requested.value?.courseId)?.name)
 const course = computed(() => data.courses.find(c => c.id === courseId.value))
 const records = computed(() => [...data.deadlines, ...data.materials].filter(r => r.courseId === courseId.value))
 const last = computed(() => room.value.turns?.at(-1))
@@ -34,10 +38,34 @@ const client = (action, extra = {}) => request('/api/agent', {
   method:'POST', body:JSON.stringify({ action, courseId:courseId.value, ...extra }),
 })
 function preselect() {
-  courseId.value = state.courseId === 'all' ? '' : state.courseId
+  courseId.value = requested.value?.courseId || (state.courseId === 'all' ? '' : state.courseId)
 }
-watch(() => state.courseId, () => { if (!room.value.course) preselect() })
-watch(courseId, () => { recordId.value = ''; question.value = '' })
+watch(() => state.courseId, () => {
+  if (room.value.course || busy.value) return
+  requested.value = null
+  preselect()
+})
+watch(courseId, () => { recordId.value = ''; question.value = '' }, { flush:'sync' })
+function applyRequest() {
+  const target = requested.value
+  if (!target || conflict.value || active.value || editing.value || question.value.trim()) return
+  if (!room.value.course) preselect()
+  if (!room.value.connected) return
+  skill.value = target.skill
+  recordId.value = target.recordId || ''
+  requested.value = null
+}
+function start(context) {
+  open.value = true
+  if (active.value || editing.value || question.value.trim() || busy.value) {
+    hint.value = '请先处理当前问题或草稿，再选择其他资料。'
+    return
+  }
+  requested.value = context
+  hint.value = ''
+  applyRequest()
+}
+defineExpose({ start })
 async function sync(action = 'status') {
   if (busy.value) return
   const id = ++seq
@@ -53,12 +81,15 @@ async function sync(action = 'status') {
     if (!next.course && room.value.course) {
       hint.value = action === 'clear' ? '会话已清空。' : '会话已过期，请重新连接。'
       editing.value = draft.value = question.value = ''
+      recordId.value = ''
+      skill.value = 'course-qa'
       preselect()
     }
     error.value = ''
     if (!next.course) provider.value = next.selected || (provider.value === 'api' ? 'codex' : provider.value)
     room.value = next
     if (next.course) courseId.value = next.course.id
+    if (action === 'clear' || next.connected) applyRequest()
     if (action === 'ask') question.value = ''
     if (action === 'clear') disconnecting.value = false
     const changed = prev?.state !== last.value?.state || prev?.log.length !== last.value?.log.length
@@ -76,6 +107,8 @@ watch(open, visible => {
     if (!room.value.course) preselect()
     sync()
     timer = setInterval(() => { if (!document.hidden && room.value.course) sync() }, 1400)
+  } else if (!busy.value && (!room.value.course || conflict.value)) {
+    requested.value = null
   }
 })
 onUnmounted(() => { clearInterval(timer); seq++ })
@@ -110,14 +143,19 @@ function save() {
     <aside v-if="open" class="agent-panel" aria-label="课程助手" @keydown.esc="open=false">
       <header>
         <div><strong>课程助手</strong><small>{{ room.course?.name || '选择一门课程开始' }}</small></div>
-        <button class="ghost" @click="open=false">收起</button>
+        <div class="panel-tools">
+          <button type="button" aria-haspopup="dialog" @click="showHelp('agent')">使用帮助</button>
+          <button class="ghost" @click="open=false">收起</button>
+        </div>
       </header>
       <section v-if="!room.course" class="setup">
         <h2>连接 AI 服务</h2>
         <p>所选课程的资料、附件文字、作业状态和字幕可能随提问发送给模型。</p>
-        <label>授权课程<select v-model="courseId" :disabled="busy"><option value="">请选择课程</option>
+        <p v-if="requested" class="context">{{ skills[requested.skill][0] }} · {{ requested.title || targetName || '请选择课程' }}</p>
+        <label>授权课程<select v-model="courseId" :disabled="busy" @change="requested = null"><option value="">请选择课程</option>
           <option v-for="c in data.courses" :key="c.id" :value="c.id">{{ c.name }}</option>
         </select></label>
+        <button v-if="!data.courses.length" class="text-btn" @click="open=false;push('/materials?import=1')">先导入课程 →</button>
         <p v-if="room.selected">当前使用 <strong>{{ providers[room.selected] }}</strong></p>
         <button type="button" class="text-btn" @click="open=false;push('/settings/ai')">AI 服务设置 →</button>
         <p v-if="needsChoice">已检测到本机配置。请先在 AI 服务设置里选择当前服务。</p>
@@ -137,6 +175,9 @@ function save() {
         <div class="connection">
           <span><i :class="{online:room.connected}"></i>{{ providers[room.provider] }} · {{ room.connected ? '已连接' : room.code ? '等待配对' : '已离线' }}</span>
           <button v-if="!disconnecting" class="text-btn" @click="disconnecting=true">结束会话</button>
+        </div>
+        <div v-if="conflict" class="warning" role="status">当前会话仍在「{{ room.course.name }}」。请先导出草稿，再结束会话以切换到「{{ targetName }}」。
+          <button class="text-btn" @click="requested=null">保留当前课程</button>
         </div>
         <div v-if="room.local && room.provider !== room.selected && !disconnecting" class="warning">服务已切换，结束旧会话后可连接新服务。</div>
         <div v-if="disconnecting" class="warning">
@@ -182,7 +223,7 @@ function save() {
               </template>
             </article>
           </div>
-          <form v-if="room.connected" @submit.prevent="sync('ask')">
+          <form v-if="room.connected && !conflict" @submit.prevent="sync('ask')">
             <div class="choices">
               <select v-model="skill" aria-label="助手任务"><option v-for="(s,k) in skills" :key="k" :value="k">{{ s[0] }}</option></select>
               <select v-model="recordId" aria-label="指定作业或资料"><option value="">全课范围</option>
@@ -204,7 +245,9 @@ function save() {
 </template>
 
 <style scoped>
-.agent-launch { margin-left:auto; background:#e2f2ec; color:#0e5d4e; border:1px solid #bddbd0; border-radius:20px; padding:7px 15px; font-weight:600 }
+.panel-tools { display:flex; gap:12px; flex:none; align-items:center }
+.agent-launch { flex:none; background:#e2f2ec; color:#0e5d4e; border:1px solid #bddbd0; border-radius:20px; padding:7px 15px; font-weight:600 }
+.context { padding:10px 12px; color:var(--color-pine); background:#eaf6f2; border-radius:8px; }
 .agent-panel { position:fixed; z-index:60; inset:12px 12px 12px auto; display:flex; flex-direction:column; width:min(440px,calc(100vw - 24px)); border:1px solid var(--color-line); border-radius:18px; background:white; box-shadow:0 12px 52px #0d312b29; overflow:auto; overflow-wrap:anywhere; font-size:14px; line-height:1.65 }
 header,.connection,.send,.choices { display:flex; align-items:center; justify-content:space-between; gap:10px }
 header,form,.setup,.feed { padding:18px 20px }

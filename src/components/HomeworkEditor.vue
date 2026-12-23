@@ -1,9 +1,10 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { inject, computed, onMounted, reactive, ref } from 'vue'
 import { request, useCourseStore } from '../composables/useCourseStore'
 import { usePlatform } from '../composables/usePlatform'
 import { beijingMinute, dueInstant, parseNotice } from '../utils/homework'
 
+const showHelp = inject('showHelp')
 const props = defineProps({ item: Object })
 const emit = defineEmits(['close', 'saved'])
 const { data, load } = useCourseStore()
@@ -97,6 +98,7 @@ async function save() {
       <span class="meta">{{ reviewing ? '2 / 2　确认' : '1 / 2　填写' }}</span>
     </header>
     <form v-if="!reviewing" @submit.prevent="review">
+      <button type="button" class="cite" aria-haspopup="dialog" @click="showHelp('work')">填写帮助</button>
       <label class="notice">通知原文（选填）
         <textarea v-model="draft.sourceText" rows="4" maxlength="10000"
           placeholder="作业名称：迭代报告&#10;截止时间：年-月-日 时:分&#10;提交方式：教学网&#10;具体要求：附上测试记录"></textarea>

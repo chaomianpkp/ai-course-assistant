@@ -56,7 +56,7 @@ npm run test:e2e
 python tools/package_release.py
 ```
 
-Windows 有 Edge 时可设置 `KEJI_BROWSER_CHANNEL=msedge`，无需另装 Chromium。可用 `KEJI_PYTHON` 指定解释器。原始测试输出、性能 JSON 和截图存于被 Git 忽略的 `test-results/`；独立测试数据库位于 `.runtime/`。
+普通页面可用 `KEJI_BROWSER_CHANNEL=msedge` 指定 Edge。后台回放测试使用 Playwright Chromium 加载导入助手，仍需安装 Chromium。可用 `KEJI_PYTHON` 指定解释器。原始测试输出、性能 JSON 和截图存于被 Git 忽略的 `test-results/`；独立测试数据库位于 `.runtime/`。
 
 性能结果仅说明当前本机小数据集，不证明需求书中 20 个并发用户、10 门课程及大量资料的目标。真实模型质量、Chrome/Firefox 兼容、课程服务器性能及远端 CI 本次未验收。实际教学网登录采集没有在本次重新操作，只运行采集器回归测试。
 

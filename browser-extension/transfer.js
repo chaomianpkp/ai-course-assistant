@@ -189,13 +189,13 @@
     }
   }
 
-  root.KejiTransfer = async origin => {
-    if (!window.opener || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) return '请从课迹重新打开本讲。'
+  root.KejiTransfer = async (origin, channel) => {
+    if (!channel && (!window.opener || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))) return '请从课迹重新打开本讲。'
     if (root.kejiTransferring) return '正在获取本讲，请回到课迹查看进度或取消。'
     root.kejiTransferring = true
-    const send = (step, extra) => window.opener.postMessage({type:'keji-recording',step,...extra}, origin)
+    const send = channel?.send || ((step, extra) => window.opener.postMessage({type:'keji-recording',step,...extra}, origin))
     try {
-      const item = await getSelection(origin)
+      const item = channel?.item || await getSelection(origin)
       let file
       if (location.origin === site && location.pathname === '/webapps/bb-streammedia-hqy-BBLEARN/videoList.action') {
         if (new URL(location.href).searchParams.get('course_id') !== item.key) throw new Error('课程不匹配。')
@@ -205,7 +205,7 @@
         if (!file) {
           const frame = playerFrame(doc, play)
           if (frame) {
-            send('player')
+            await send('player')
             location.replace(frame.href)
             return '请在播放器中再次点击课迹插件。'
           }
@@ -223,11 +223,13 @@
         else file = await mediaFile(document, location.href)
       }
       if (!file) throw new Error(noMedia)
-      send('media', {file})
+      await send('media', {file})
       return '已传给课迹，请回到回放整理。'
     } catch (error) {
       const message = error.constructor === Error ? error.message : '未能获取本讲，请检查登录和播放权限后重试。'
-      send('error', {message})
+      if (channel && message === noPlayback) {
+        await send('error', {message:'没有读到本讲的播放信息。请确认教学网已登录并且本讲可以播放，再重新选讲。'})
+      } else await send('error', {message})
       return message
     } finally {
       root.kejiTransferring = false

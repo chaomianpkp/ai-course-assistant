@@ -101,6 +101,19 @@ sequenceDiagram
 
 登录决定谁能读写课程数据，课程数据按账号隔离：每个学生只看到和修改自己的课程、资料、课件文件、回放和学习任务，访问其他账号的记录返回 404。两位学生用同一个课程编号或导入同一份字幕时各存一份。旧版单用户库升级时，表改名为 `legacy_*` 保留但不迁移，需要重新导入。管理员会话不能读写课程、查看模型设置或获取教学网连接码。AI 设置（`ai-config.json`）仍是全站一份，所有学生共用同一个模型配置和密钥。
 
+### 教学网登录设置
+
+`POST /api/settings/teaching` 要求学生会话、与本机 Host 一致的 HTTP Origin、JSON 格式和当前 `userId`。上限 4096 字节。请求只接受下列字段，不能提交明文学号、密码或指定登录网址。
+
+| action | 除 userId 和 action 外的字段 | 返回 |
+|---|---|---|
+| status | 无 | `{revision}`，未配置为空字符串 |
+| save | revision、keyId、sealed | `{revision}`，新值为本次 keyId |
+| open | revision | `{sealed}`，仅包含密文封装 |
+| clear | revision | `{revision:""}` |
+
+密钥编号 keyId 为随机 UUID 去掉连字符的 32 位小写十六进制串。sealed 以 Base64 编码 12 字节随机 IV 和 AES-256-GCM 密文（含认证标签），附加认证数据使用 UTF-8 编码的 `keji-teaching-v1:用户ID:密钥编号`。密钥在浏览器 IndexedDB 中以不可导出的 CryptoKey 保存。服务端表 `teaching_logins` 按用户保存编号和密文。未登录返回 401，账号或来源不匹配返回 403，版本过期或读取已清除的配置返回 409。管理员修改邮箱、重置密码或删除用户时一并删除登录密文。使用限制见[扩展说明](../../browser-extension/README.md#可选的校园卡自动登录)。
+
 ### 管理员
 
 按 [运行说明](../../README.md#管理员配置) 指定一个已有账号。登录和 `GET /api/auth/me` 仅对管理员在 `user` 内额外返回 `isAdmin: true`。管理接口未登录返回 401，学生返回 403。仅支持以下方法，写入使用 JSON，成功返回 200 `{ok:true}`。

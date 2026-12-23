@@ -34,18 +34,19 @@ function popup({ html = course, tabUrl = url, response = {}, folders = 0 } = {})
     }
   });
   const chrome = {
-    tabs: { query: async () => [{ id: 1, url: tabUrl }] },
+    tabs: { query: async () => [{ id: 1, url: tabUrl }], get: async id => ({id, url:tabUrl}) },
     scripting: { executeScript: async ({ files }) => {
       // Model Chromium returning no result for an uncaught injected exception.
       try { return [{ result: await vm.runInContext(load(files[0]), page) }]; }
       catch { return [{}]; }
     } }
   };
-  vm.runInNewContext(load('popup.js'), { document, chrome, AbortSignal, fetch: async (url, options) => {
-    imports.push({ url, body: JSON.parse(options.body) });
+  const context = vm.createContext({ document, chrome, URL, AbortSignal, fetch: async (url, options) => {
+    imports.push({ url, body: JSON.parse(options.body), headers:options.headers });
     return { ok: true, json: async () => ({ inserted: 1, updated: 0, unchanged: 0 }) };
   } });
-  return { actions, element, imports, reads, page };
+  vm.runInContext(load('popup.js'), context);
+  return { actions, element, imports, reads, page, context };
 }
 
 for (const [name, options, message] of [
@@ -85,6 +86,90 @@ test('30 页以内先预览再确认，重新采集失败后不能复用旧结�
   assert.equal(element('send').disabled, true);
   await actions.send();
   assert.equal(imports.length, 1);
+});
+
+function pairedPopup(ports = [8788]) {
+  const fixture = popup();
+  const {context} = fixture;
+  const calls = [], opened = [];
+  const student = {id:'user1', email:'student@example.edu'};
+  const local = vm.createContext({
+    document:parseHTML('<strong data-keji-import="user1">student@example.edu</strong>').document,
+    AbortSignal, fetch: async path => {
+      calls.push(path);
+      return {ok:true, json:async () => path === '/api/connector' ? {pairingCode:'local-test-key'} : {user:student}};
+    },
+  });
+  const {tabs, scripting} = context.chrome;
+  context.location = {search:''};
+  context.chrome.runtime = {getURL:path => path};
+  tabs.getCurrent = async () => ({openerTabId:1});
+  tabs.create = async options => opened.push(options);
+  tabs.query = async options => options.active ? [{id:1,url}]
+    : ports.map((port,i) => ({id:i+2, url:'http://127.0.0.1:'+port+'/materials'}));
+  const inject = scripting.executeScript;
+  scripting.executeScript = async request => {
+    if (request.target.tabId === 1) {
+      assert.ok(request.files);
+      return inject(request);
+    }
+    assert.equal(request.world,'ISOLATED');
+    local.location = new URL('http://127.0.0.1:' + ports[request.target.tabId-2]);
+    const read = vm.runInContext('(' + request.func.toString() + ')',local);
+    return [{result:await read(...request.args)}];
+  };
+  return {...fixture,student,calls,opened};
+}
+
+test('点助手打开独立导入页，自动预览并去重本机标签，确认后才取码并导入', async () => {
+  const {context, opened, actions, element, imports, calls} = pairedPopup([8788,8788]);
+  await context.start();
+  assert.equal(opened[0].url, 'popup.html?import');
+  assert.equal(opened[0].openerTabId, 1);
+  context.location.search = '?import';
+  await context.start();
+  assert.match(element('destination').textContent, /student@example.edu.*8788/);
+  assert.match(element('status').textContent, /示例课程/);
+  assert.equal(element('send').disabled, false);
+  assert.equal(imports.length, 0);
+  assert.deepEqual(calls, []);
+  await actions.send();
+  assert.deepEqual(calls, ['/api/auth/me','/api/connector','/api/auth/me']);
+  assert.equal(imports[0].headers['X-Keji-Key'], 'local-test-key');
+  assert.equal(imports[0].url, 'http://127.0.0.1:8788/api/blackboard/imports');
+  assert.equal(element('key').value,'');
+  assert.equal(element('send').hidden,true);
+});
+
+test('预览后登录账号改变，拒绝将课程提交给其他学生', async () => {
+  const {context, student, actions, element, imports, calls} = pairedPopup();
+  await context.connect();
+  await actions.collect();
+  student.id = 'other';
+  await actions.send();
+  assert.equal(imports.length,0);
+  assert.deepEqual(calls,['/api/auth/me']);
+  assert.match(element('error').textContent,/账号发生变化/);
+  assert.equal(element('retry').hidden,false);
+  student.id = 'user1';
+  await context.connect();
+  await actions.send();
+  assert.equal(imports.length,1);
+});
+
+test('多个本机服务不猜目标，未连接时可手动指定端口和连接码', async () => {
+  const {context, actions, element, imports, calls} = pairedPopup([8788,8789]);
+  await context.connect();
+  await actions.collect();
+  assert.match(element('destination').textContent,/多个课迹服务/);
+  await actions.send();
+  assert.equal(imports.length,0);
+  element('key').value = 'manual-test';
+  element('port').value = '8789';
+  await actions.send();
+  assert.deepEqual(calls,[]);
+  assert.equal(imports[0].url,'http://127.0.0.1:8789/api/blackboard/imports');
+  assert.equal(imports[0].headers['X-Keji-Key'],'manual-test');
 });
 
 test('only the popup posts file bytes and receives the pairing code', async () => {
@@ -288,10 +373,12 @@ test('播放信息只接受北大站点的 HTTPS 地址，检查结果不返回�
   }
 })
 
-test('扩展只常驻课堂实录目录和播放器两个页面，附带 PKU Art 的来源与许可证', () => {
+test('扩展常驻范围限定到实录、播放器和本机，统一认证权限可选', () => {
   const manifest = JSON.parse(load('manifest.json'))
   const pages = ['https://course.pku.edu.cn/webapps/bb-streammedia-hqy-BBLEARN/videoList.action*', 'https://onlineroomse.pku.edu.cn/player*']
-  assert.deepEqual(manifest.content_scripts.map(s => s.matches), [[pages[1]], pages])
+  assert.deepEqual(manifest.content_scripts.map(s => s.matches), [[pages[1]], pages, ['http://127.0.0.1/*']])
+  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*'])
+  assert.deepEqual(manifest.optional_host_permissions, ['https://iaaa.pku.edu.cn/*'])
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting'])
   const pin = readFileSync(new URL('../tools/sync_pku_art.py', import.meta.url), 'utf8').match(/COMMIT = '([0-9a-f]{40})'/)[1]
   assert.ok(load('vendor/pku-art/hls.js').includes(pin))

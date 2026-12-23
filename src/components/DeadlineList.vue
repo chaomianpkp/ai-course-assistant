@@ -1,13 +1,14 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useCourseStore } from '../composables/useCourseStore'
 import { finished, submitted, statusLabels } from '../utils/deadlines'
 import { beijingMinute, deadlineStatus } from '../utils/homework'
 import HomeworkEditor from './HomeworkEditor.vue'
 
 const { data, history, setDone } = useCourseStore()
+const openAgent = inject('openAgent')
 const props = defineProps({ assignments: { type: Array, required: true } })
-const filter = ref('pending')
+const filter = defineModel('filter', { type:String, required:true })
 const editing = ref(null)
 const now = ref(Date.now())
 const saving = ref(new Set())
@@ -127,8 +128,11 @@ async function showHistory(item, details) {
             <p v-if="item.manual">提交方式 · {{ item.submission }}</p>
             <div class="page-heading">
               <span class="meta">{{ item.source.title }}{{ item.source.locator ? ' · ' + item.source.locator : '' }} · 版本 {{ item.version }}</span>
-              <button v-if="item.manual" class="cite" @click="open(item)">更新作业</button>
-              <a v-else class="cite" :href="item.source.url" target="_blank" rel="noopener noreferrer">核对原始要求 ↗</a>
+              <div class="controls">
+                <button v-if="item.manual" class="cite" @click="open(item)">更新作业</button>
+                <a v-else class="cite" :href="item.source.url" target="_blank" rel="noopener noreferrer">核对原始要求 ↗</a>
+                <button class="cite" @click="openAgent({ skill:'homework-assistant', courseId:item.courseId, recordId:item.id, title:item.title })">✦ 作业辅导</button>
+              </div>
             </div>
             <details v-if="item.manual" @toggle="$event.target.open ? expanded.add(item.id) : expanded.delete(item.id)">
               <summary>查看要求、原文与同课资料</summary>
@@ -159,12 +163,13 @@ async function showHistory(item, details) {
         </article>
       </div>
     </details>
-    <p v-if="!groups.length" class="empty">{{ data.loading ? '正在读取…' : '暂无符合条件的截止项。可添加作业，或从资料收集导入。' }}</p>
+    <p v-if="!groups.length" class="empty">{{ data.loading ? '正在读取…' : filter === 'done' ? '还没有已完成的作业。' : filter === 'pending' && assignments.length ? '当前课程的作业都已完成。' : '暂无作业，可在上方添加。' }}</p>
     <HomeworkEditor v-if="editing" :item="editing.item" @close="editing = null" @saved="saved" />
   </section>
 </template>
 
 <style scoped>
+.task > div:only-child { grid-column: 1 / -1; }
 .deadline-group {margin:14px 0}
 .deadline-group > summary {cursor:pointer;font-weight:600;padding:8px 0;color:var(--color-muted)}
 

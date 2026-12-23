@@ -127,6 +127,35 @@ class AuthApiTests(unittest.TestCase):
         self.assertTrue(self.call('/api/auth/me', headers=session)[1]['user']['isAdmin'])
         return session
 
+    def test_admin_teaching_login_isolation_and_reset(self):
+        path = '/api/settings/teaching'
+        first, second, admin = login(self.base), login(self.base, 'other@example.edu'), self.admin_session()
+        user = self.call('/api/auth/me', headers=first)[1]['user']
+        other = self.call('/api/auth/me', headers=second)[1]['user']
+        first = dict(first, Origin=self.base)
+        second = dict(second, Origin=self.base)
+        state = dict(action='status', userId=user['id'])
+        key = secrets.token_hex(16)
+        sealed = base64.b64encode(secrets.token_bytes(90)).decode()
+        save = dict(state, action='save', revision='', keyId=key, sealed=sealed)
+        read = dict(state, action='open', revision=key)
+        self.assertEqual(self.call(path, state, 'POST')[0], 401)
+        for headers in (admin, second, dict(first, Origin='https://other.example')):
+            self.assertEqual(self.call(path, save, 'POST', headers)[0], 403)
+        for bad in (dict(save, password='discard'), dict(save, sealed='bad'), dict(save, keyId='bad')):
+            self.assertEqual(self.call(path, bad, 'POST', first)[0], 400)
+        self.assertEqual(self.call(path, save, 'POST', first)[:2], (200, {'revision': key}))
+        self.assertEqual(self.call(path, save, 'POST', first)[0], 409)
+        self.assertEqual(self.call(path, state, 'POST', first)[1], {'revision': key})
+        self.assertEqual(self.call(path, read, 'POST', second)[0], 403)
+        self.assertEqual(self.call(path, dict(state, userId=other['id']), 'POST', second)[1], {'revision': ''})
+        self.assertEqual(self.call(path, read, 'POST', first)[1], {'sealed': sealed})
+        reset = {'currentEmail': user['email'], 'password': PASSWORD + 'new'}
+        self.assertEqual(self.call('/api/admin/users/' + user['id'] + '/reset', reset, 'POST', admin)[0], 200)
+        self.assertEqual(self.call(path, read, 'POST', first)[0], 401)
+        with closing(self.repo.connect()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM teaching_logins').fetchone()[0], 0)
+
     def test_admin_permissions_and_list(self):
         admin = self.admin_session()
         student = login(self.base)

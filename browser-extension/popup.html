@@ -1,13 +1,47 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>课迹教学网导入</title>
-<style>body{width:390px;margin:0;padding:22px;box-sizing:border-box;font:14px/1.6 system-ui;background:#f3efe6;color:#263c31}h1{font-size:23px;margin:0 0 10px}button,input{font:inherit;padding:9px;border:1px solid #c9c6bb;border-radius:8px}button{cursor:pointer;background:#263c31;color:#fff;margin:8px 0}button:disabled{opacity:.5}input{width:100%;box-sizing:border-box}pre{white-space:pre-wrap;background:#fffdf8;border-radius:8px;padding:12px;font:13px/1.6 system-ui}a{color:#263c31}.muted{color:#6f675c;font-size:12px}.error{color:#a33}</style>
-<h1>导入当前教学网课程 · 0.11</h1><p id="intro">在已登录的课程页面点击采集，核对数量后导入本机课迹。确认后把课件和附件保存到课迹资料目录。课堂实录只同步目录。</p>
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>课迹 · 导入教学网课程</title>
+<style>
+  * { box-sizing:border-box }
+  html { background:#f3f6f4 }
+  body { width:390px; margin:0; padding:22px; font:14px/1.65 system-ui; color:#233d39; background:white; overflow-wrap:anywhere }
+  body.import-page { width:min(560px, 94%); margin:6vh auto; padding:clamp(18px,4vw,32px); border-radius:18px; box-shadow:0 10px 32px #17382f10 }
+  h1 { font-size:23px; margin:0 0 10px }
+  p { margin:8px 0 }
+  button,input { font:inherit; padding:9px 14px; border:1px solid #c3d3ce; border-radius:8px }
+  button { cursor:pointer; background:#195d4e; color:#fff; margin:8px 6px 8px 0 }
+  button:disabled { opacity:.5; cursor:default }
+  input { width:100%; margin-bottom:6px }
+  pre { white-space:pre-wrap; background:#f0f7f4; border-radius:10px; padding:16px; font:14px/1.65 system-ui }
+  a,summary { color:#195d4e; cursor:pointer }
+  .muted { color:#556966; font-size:13px }
+  .error { color:#a33 }
+  #collect,#retry { color:#195d4e; background:white }
+  #destination { font-weight:600 }
+  #materials { display:inline-block; margin-top:10px }
+  details { margin:10px 0 }
+</style>
+<h1 id="heading">导入教学网课程</h1>
+<p id="intro">请在已登录的教学网课程页点击助手。确认后保存课件和附件，课堂实录只同步目录。</p>
 <section id="recording" hidden><p id="lesson"></p><button id="acquire">获取所选回放</button>
 <p id="transfer" role="status"></p></section>
 <button id="save" hidden>下载视频到本机（.ts）</button>
-<button id="collect">采集当前课程</button><pre id="status" role="status">尚未采集</pre>
-<label>课迹连接码<input id="key" type="password" autocomplete="off" placeholder="从课迹资料页复制" /></label>
-<label>课迹端口<input id="port" type="number" min="1024" max="65535" value="8765"></label>
-<button id="send" disabled>确认导入课迹</button><p id="error" class="error" role="alert"></p>
-<a id="materials" href="http://127.0.0.1:8765/materials" target="_blank">打开课迹资料页 ↗</a>
-<p class="muted">核对提交状态和到期日期，不收集分数、密码或答案。附件在当前课程页下载后交给本机课迹，不提交教学网。关闭弹窗后采集结果和连接码清空。</p>
-<script src="popup.js"></script></html>
+<pre id="status" role="status">尚未采集</pre>
+<section id="connection">
+  <p id="destination" role="status"></p>
+  <button id="retry" hidden>重新连接课迹</button>
+  <details id="manual">
+    <summary>手动连接</summary>
+    <label>课迹连接码<input id="key" type="password" autocomplete="off" placeholder="从课迹资料页复制"></label>
+    <label>课迹端口<input id="port" type="number" min="1024" max="65535" value="8765"></label>
+  </details>
+</section>
+<p id="error" class="error" role="alert"></p>
+<button id="send" disabled>确认导入课迹</button>
+<button id="collect">采集当前课程</button>
+<p id="hint" class="muted">助手不采集分数、密码或答案。保存期间可切换标签，请保留课程页和导入页。</p>
+<a id="materials" href="http://127.0.0.1:8765/materials" target="_blank" rel="noopener">打开课迹资料页 ↗</a>
+<script src="popup.js"></script>
+</html>

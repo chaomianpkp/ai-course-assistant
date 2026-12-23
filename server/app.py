@@ -331,6 +331,12 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                         return self.json_response(201, {'user': accounts.register(body)})
                     user, token = accounts.login(body)
                     return self.json_response(200, {'user': user}, [('Set-Cookie', session_cookie(token))])
+                if endpoint == '/api/settings/teaching':
+                    self.require_user()
+                    if self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
+                        raise AuthError(403, '请在本机课迹页面管理教学网账号')
+                    body = self.read_body(maximum=4096)
+                    return self.json_response(200, accounts.teaching_login(self.session_token(), body))
                 if endpoint == '/api/auth/logout':
                     self.check_request()
                     accounts.logout(self.session_token())
