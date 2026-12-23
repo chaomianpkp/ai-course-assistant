@@ -1,7 +1,8 @@
 <script setup>
-import { ref } from 'vue'
+import { inject, ref } from 'vue'
 import { useCourseStore } from '../composables/useCourseStore'
 
+const showHelp = inject('showHelp')
 const { data, login, register } = useCourseStore()
 const mode = ref('login')
 const email = ref('')
@@ -37,7 +38,10 @@ function switchMode(next) {
 <template>
   <main class="page login-page">
     <form class="card login-card" @submit.prevent="submit">
-      <p class="kicker">课迹</p>
+      <div class="page-heading">
+        <p class="kicker">课迹</p>
+        <button type="button" class="cite" aria-haspopup="dialog" @click="showHelp('login')">登录帮助</button>
+      </div>
       <template v-if="resetting">
         <h1>设置新密码</h1>
         <p class="lead">{{ email }}</p>

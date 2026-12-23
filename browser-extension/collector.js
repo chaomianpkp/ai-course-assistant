@@ -69,7 +69,16 @@
   const infoUrl=choose(['课程信息']);
   if(infoUrl){const page=await fetchDoc(infoUrl);pages.timetable=parser.timetable(page.doc,page.url);}
   const checkedAt=new Date().toISOString();
-  return {...parser.bundle({id,name},pages,checkedAt),warning};
+  const result=parser.bundle({id,name},pages,checkedAt);
+  if(choose(['课堂实录','课程回放','课堂回放'])){
+    try {
+      result.collection.recordings=await globalThis.KejiRecordings.catalog(id);
+    } catch (error) {
+      const reason = error.catalogIssue ? error.message : '课堂实录目录未能完整读取，请检查教学网连接'
+      warning += reason + '。保留上次目录，请打开课堂实录后重新采集。\n'
+    }
+  }
+  return {...result,warning};
 })().catch(error => {
   // Return a serializable result even when executeScript drops rejected promises.
   return {collectionError: error?.message || '采集脚本执行失败，请刷新课程页后重试'};

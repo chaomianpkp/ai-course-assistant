@@ -2,17 +2,18 @@
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+import hashlib
 import json
 import secrets
 import sqlite3
 
 from server.domain import ConflictError, ValidationError, parse_homework, text
 
-# Every table that holds one student's course data, keyed by user_id.
-ACCOUNT_TABLES = ('courses', 'records', 'history', 'student_state', 'course_sync', 'imports',
-                  'replays', 'replay_versions', 'replay_frames', 'replay_jobs', 'learning_tasks', 'material_files')
-# The same tables written before accounts existed. They are kept under legacy_* and are never read by the app.
-LEGACY_TABLES = ACCOUNT_TABLES
+# Single-user tables from before account isolation. Keep their rows under legacy_*.
+LEGACY_TABLES = ('courses', 'records', 'history', 'student_state', 'course_sync', 'imports',
+                 'replays', 'replay_versions', 'replay_frames', 'replay_jobs', 'learning_tasks', 'material_files')
+# All student-owned course data must also be included in account cleanup.
+ACCOUNT_TABLES = LEGACY_TABLES + ('study_items', 'study_attempts')
 
 
 def _table_exists(db, table):
@@ -163,7 +164,24 @@ class CourseRepository:
                 change, _ = self._save_record(db, user_id, record, old, now)
                 counts[change] += 1
             if bundle.collection is not None:
-                db.execute('INSERT INTO course_sync VALUES (?,?,?) ON CONFLICT(user_id, course_id) DO UPDATE SET data=excluded.data', (user_id, bundle.course['id'], json.dumps(bundle.collection, ensure_ascii=False,sort_keys=True)))
+                snapshot = dict(bundle.collection)
+                # A legacy extension or a failed optional scan must not erase a complete catalog.
+                if 'recordings' in snapshot:
+                    # A late upload after an account switch must not bind to another student's lesson.
+                    def identify(lesson):
+                        identity = [user_id, bundle.course['id'], lesson['time'], lesson['title']]
+                        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+
+                    snapshot['recordings'] = [dict(r, id=identify(r)) for r in snapshot['recordings']]
+                else:
+                    old = db.execute('SELECT data FROM course_sync WHERE user_id=? AND course_id=?',
+                                     (user_id, bundle.course['id'])).fetchone()
+                    previous = json.loads(old['data']) if old else {}
+                    if 'recordings' in previous:
+                        snapshot.update(recordings=previous['recordings'],
+                                        recordingsCheckedAt=previous['recordingsCheckedAt'], recordingsStale=True)
+                db.execute('INSERT OR REPLACE INTO course_sync VALUES (?,?,?)',
+                           (user_id, bundle.course['id'], json.dumps(snapshot, ensure_ascii=False, sort_keys=True)))
             db.execute('INSERT INTO imports(user_id, created_at, summary) VALUES (?,?,?)', (user_id, now, json.dumps(counts)))
             # A per-account ordinal: the global row id would tell one student how many imports others made in between.
             import_id = db.execute('SELECT COUNT(*) FROM imports WHERE user_id=?', (user_id,)).fetchone()[0]

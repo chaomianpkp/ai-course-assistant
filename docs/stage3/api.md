@@ -52,6 +52,10 @@ sequenceDiagram
 |PATCH|`/api/replays/:id/summary`|`{baseVersion,chapters}`；新建人工编辑版本，旧版本冲突返回 409|
 |POST|`/api/replays/:id/tasks`|`{confirmed:true,version,chapterIds:["p1"]}`；每讲最多一条，重复返回同一任务|
 |PATCH|`/api/tasks/:id`|`{done:true或false}`；保存独立完成状态|
+|POST|`/api/agent`|课程助手的连接、提问和状态。可选 `product` 见[学习记录](#作业与备考学习记录)|
+|GET|`/api/study`|当前学生的学习记录索引 `{items}`，按生成时间倒序|
+|GET|`/api/study/:id`|本人的草稿、缺口、大纲或模拟卷详情，含可见的引用和历史答卷|
+|PATCH|`/api/study/:id`|编辑或确认草稿、提交模拟答案，返回记录编号|
 |GET|`/api/catalog`|原课程资料、课表、截止，加 `replays` 与 `tasks`|
 
 导入对象：`courseId`、`title`、`filename`、`content` 必填；`sourceUrl`、`durationSeconds` 可选。必须先有课程。字幕限 UTF-8、5 MiB、10000 段、单段 10000 字、时间递增且在 24 小时内；给出媒体总时长时，所有字幕必须位于该时长内。不填总时长时显示“字幕覆盖到”，不冒称真实视频时长。
@@ -66,10 +70,49 @@ sequenceDiagram
 
 ### 语音转字幕与补充来源
 
+- 从[课堂实录目录](../stage2/interface-contract.md#课堂实录目录)选讲时，`POST /api/replays` 的字幕对象增加 `recordingId`，不传播放链接或画面。服务端核对当前账号、课程和目录编号，按该课次保存标题及 `recordingTime`。重复提交复用该课次已有的回放。目录本身不创建字幕记录，生成摘要仍需单独提交任务。
 - `GET /api/speech` 返回 `ready`、引擎名 `sensevoice` 和内部窗口秒数 `windowSeconds`。`GET /api/capabilities` 中 `audioTranscription` 随本地语音组件的可用性变化。
 - `POST /api/speech/transcribe?language=zh` 接收 `Content-Type: audio/wav` 的单声道 16 kHz、16 位 PCM，单次最多 60 秒。可选语言为 `zh/en/ja/ko/auto`，省略时自动检测。返回 `{"cues":[{"start":0.0,"end":1.2,"text":"…"}]}`，时间相对本次片段，静音返回空数组。音频临时文件在请求结束后清理，结果经用户确认后才写入回放。引擎不可用或正在处理另一段语音时返回 503。
-- 页面把视频交给 `POST /api/speech/media`（`application/octet-stream`，最大 2GB）。服务用随语音组件准备的 ffmpeg 抽出 16 kHz 单声道音轨，返回 `{id,duration}`。随后一次 `POST /api/speech/media/{id}/transcribe?language=zh&start=0&end=` 识别所选时段：服务按 30 秒窗口调用本机 SenseVoice，同一次进程加载模型，返回音轨上的绝对时间。`end` 省略时识别到音轨结束。`DELETE /api/speech/media/{id}` 删除临时文件。未准备 ffmpeg 或语音引擎时返回 503。Windows 源码运行 `python tools/prepare_speech.py`；其他系统可设置 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL`、`KEJI_SENSEVOICE_TOKENS` 和 `KEJI_FFMPEG`。
+- 页面把视频交给 `POST /api/speech/media`（`application/octet-stream`，最大 2GB）。服务用随语音组件准备的 ffmpeg 抽出 16 kHz 单声道音轨，返回 `{id,duration}`。随后一次 `POST /api/speech/media/{id}/transcribe?language=zh&start=0&end=` 识别所选时段：服务按 30 秒窗口调用本机 SenseVoice，每批最多 8 个等长窗口，末尾不足 30 秒的片段单独处理，返回音轨上的绝对时间。`end` 省略时识别到音轨结束。`DELETE /api/speech/media/{id}` 删除临时文件。未准备 ffmpeg 或语音引擎时返回 503。Windows x64 运行 `python tools/prepare_speech.py`，macOS arm64 和 x86_64 先安装 FFmpeg 再运行 `python3 tools/prepare_speech.py`。其他系统可设置 `KEJI_SENSEVOICE_CLI`、`KEJI_SENSEVOICE_MODEL`、`KEJI_SENSEVOICE_TOKENS` 和 `KEJI_FFMPEG`。
 - `POST /api/replays/{id}/captions` 接收 `{filename,content}`，为原始画面回放补充带时间的 SRT/VTT。按原选段筛选字幕，在同一事务中保存字幕记录并建立联合回放。首次返回 201，同内容重试返回已有联合回放和 200。
+
+### 作业与备考学习记录
+
+作业与备考页面直接调用 `POST /api/agent`。页面只在学生点击生成时提交任务，状态查询不会调用模型。
+
+| action | 参数与结果 |
+| --- | --- |
+| `study-status` | 无需指定课程。返回当前登录会话的 `{selected,ready,task?}`，分别表示当前服务、是否配置和最近一次生成任务 |
+| `generate` | 传 `courseId`、与当前选择一致的 `provider`、`skill`、`product`、`question` 以及可选的 `recordId`。返回同样的状态对象。每个登录会话同时限一个独立生成任务，重复提交进行中的任务返回 409 |
+| `study-cancel` | 传 `turn` 对应该任务的 `id`。编号过期返回 409。取消后拒收迟到结果，不撤销已完成的写入 |
+
+`task` 含 `id, courseId, recordId, provider, product, state, log`。状态为 `queued`、`working`、`done`、`failed` 或 `cancelled`。成功保存后提供 `studyId`，失败提供 `error`。备考资料不足时返回 `message`，不保存空卷。状态查询不提供答案、连接密钥或其他会话内容。
+
+课程助手面板保留手动流程。在已连接的课程会话中提问传 `action="ask"`、`courseId`、`skill`、`question`，可选 `recordId` 和 `product`。省略 `product` 或传空串只保留会话回答。保存成功后 `action="status"` 返回的对应轮次包含 `studyId`，清空会话不删除学习记录。
+
+| product | skill | 保存条件 |
+| --- | --- | --- |
+| `draft` | `homework-assistant` | 必须指定本课程截止项或作业要求的 `recordId`。查阅所选作业后生成，每个空行分隔的段落都要引用本轮来源。以「材料不足」或「缺少材料」开头的回答保存为 `gap`，只能查看 |
+| `outline` | `exam-preparation` | 按本课资料生成带来源的大纲 |
+| `quiz` | `exam-preparation` | 模型交回 `{title,questions:[{prompt,options,answer,explanation}]}`。1 至 20 道单选题，每题四个不同选项，正确答案为 A 至 D，每题解析必须附本轮引用 |
+
+助手的 `publish_answer` 只接收本轮已检索的 `[S1]` 等编号。服务端按编号保存资料摘录、页码或字幕时间。备考资料不足时只显示说明。模拟卷在会话中仅显示已保存提示。学生首次交卷前，详情只提供题干、选项和空的来源集合，交卷后显示答案、解析、来源与历次答卷。
+
+索引项含 `id, courseId, kind, recordId, title, version, createdAt, confirmedAt, attempts`，其中 `attempts` 是答卷次数。详情含正文 `content`、来源映射 `sources`，草稿另有要求是否有效的 `current`，模拟卷的 `attempts` 为最新在前的答卷数组。以下为 `PATCH /api/study/:id` 的请求体。
+
+| 请求体 | 行为 |
+| --- | --- |
+| `{"action":"edit","content":"修订内容 [S1]"}` | 逐段核对该草稿的来源编号，正文最长 16000 字。返回新版本的 `{id}`，保留旧版及其确认时间 |
+| `{"action":"confirm"}` | 只记录本版首次确认时间，返回原 `{id}`。不改变作业完成标记，不发送到教学网 |
+| `{"action":"submit","attemptId":"36a26395-3a48-4447-802c-5417e0141461","answers":["B","D"]}` | 每次新练习使用独立编号，按题目顺序交齐选项。服务端计算 `correct`，返回 `{id,attemptId}`。同编号同答案重复提交只记一次 |
+
+只有最新草稿可以编辑、确认。草稿已更新、原作业或关联要求版本已变化、提交编号相同而答案不同时返回 409。格式或操作无效返回 400。其他学生的记录和不存在的记录均返回 404。管理端清除学生数据时一并清除学习记录和答卷。
+
+### 长字幕整理
+
+当来源 JSON 超过 60000 字符且未选画面时，单讲先用字幕编号到原文的映射减少重复字段。联合回放保留原记录编号和各自的时间轴。仍超限时按完整字幕分批请求同一模型，再汇总为一份笔记。若选择课件，仅在最终汇总时附上整份文件。每轮只接受当前输入中的来源编号，时间和原文始终由后端解析。
+
+整个过程沿用一个整理任务，可能产生多次模型调用。中间笔记不入库，任一步失败都保留历史版本，手动重试从已保存的字幕重新开始。含画面的输入仍需满足单次限制。
 
 ### AI 配置对象与生效规则
 
@@ -93,6 +136,19 @@ sequenceDiagram
 `GET /api/health`、注册和登录之外的所有 `/api` 接口都要求有效会话，未登录返回 401 `请先登录`，鉴权未通过时不解析请求体。拒绝写入后，连接关闭前最多丢弃 64 KiB 在途数据，避免 Windows 客户端收不到错误响应。教学网扩展不携带 Cookie：连接码 `GET /api/connector` 只发给已登录学生，每个账号一个，退出登录即失效；`POST /api/blackboard/imports` 仍凭 `X-Keji-Key` 写入。写接口继续校验 Host 与 Origin，Cookie 会话因此不会被跨站请求利用。
 
 登录决定谁能读写课程数据，课程数据按账号隔离：每个学生只看到和修改自己的课程、资料、课件文件、回放和学习任务，访问其他账号的记录返回 404。两位学生用同一个课程编号或导入同一份字幕时各存一份。旧版单用户库升级时，表改名为 `legacy_*` 保留但不迁移，需要重新导入。管理员会话不能读写课程、查看模型设置或获取教学网连接码。AI 设置（`ai-config.json`）仍是全站一份，所有学生共用同一个模型配置和密钥。
+
+### 教学网登录设置
+
+`POST /api/settings/teaching` 要求学生会话、与本机 Host 一致的 HTTP Origin、JSON 格式和当前 `userId`。上限 4096 字节。请求只接受下列字段，不能提交明文学号、密码或指定登录网址。
+
+| action | 除 userId 和 action 外的字段 | 返回 |
+|---|---|---|
+| status | 无 | `{revision}`，未配置为空字符串 |
+| save | revision、keyId、sealed | `{revision}`，新值为本次 keyId |
+| open | revision | `{sealed}`，仅包含密文封装 |
+| clear | revision | `{revision:""}` |
+
+密钥编号 keyId 为随机 UUID 去掉连字符的 32 位小写十六进制串。sealed 以 Base64 编码 12 字节随机 IV 和 AES-256-GCM 密文（含认证标签），附加认证数据使用 UTF-8 编码的 `keji-teaching-v1:用户ID:密钥编号`。密钥在浏览器 IndexedDB 中以不可导出的 CryptoKey 保存。服务端表 `teaching_logins` 按用户保存编号和密文。未登录返回 401，账号或来源不匹配返回 403，版本过期或读取已清除的配置返回 409。管理员修改邮箱、重置密码或删除用户时一并删除登录密文。使用限制见[扩展说明](../../browser-extension/README.md#可选的校园卡自动登录)。
 
 ### 管理员
 

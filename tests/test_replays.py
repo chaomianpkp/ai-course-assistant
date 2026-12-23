@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from server.app import handler_for
+from server.ai_services import NativeSummary
 from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ConflictError, QueueFullError, ReplayRepository, ReplayService
@@ -475,6 +476,105 @@ class ReplayApiTests(RepositoryFixture):
         self.assertEqual(self.request('/api/tasks/' + 'f' * 24, {'done': 'yes'}, 'PATCH')[0], 400)
         self.assertEqual(self.request('/api/courses', {'id': 'other', 'name': '课程'}, 'POST')[0], 201)
         self.assertEqual(self.request('/api/replays')[0], 200)
+
+
+class LongSubtitleTests(RepositoryFixture):
+    @staticmethod
+    def cues(count, text):
+        return [dict(id=f'c{i:05d}', text=text, start=i, end=i + 0.5) for i in range(1, count + 1)]
+
+    @staticmethod
+    def answer(*ids):
+        chapter = dict(title='要点', summary='合并后的知识点', cueIds=ids)
+        return {'choices': [{'message': {'content': json.dumps({'chapters': [chapter]})}}]}
+
+    def test_compact_native_input_preserves_every_id_and_escaped_text(self):
+        provider = NativeSummary('claude-cogai', 'unused')
+        cues = self.cues(1458, '知识点、公式、单位和实际应用举例。\n"例"')
+        with patch.object(provider, '_request', return_value=self.answer('c01458')) as request:
+            result = provider.summarize({'cues': cues})
+        request.assert_called_once()
+        source = request.call_args.args[1]['messages'][1]['content']
+        self.assertLessEqual(len(source), 60000)
+        self.assertEqual(list(json.loads(source).items()), [(c['id'], c['text']) for c in cues])
+        self.assertEqual(validate_summary(result, cues)['chapters'][0]['start'], 1458)
+
+    def test_boundary_and_batches_include_all_text_and_resolve_original_times(self):
+        provider = OpenAICompatibleSummarizer('http://localhost/v1', 'k', 'm')
+        cues = self.cues(6, '字' * 9987)
+        cues[-1]['text'] += '余' * 5
+        with patch.object(provider, '_request', return_value=self.answer('c00001')) as request:
+            provider.summarize({'cues': cues})
+        self.assertEqual(len(request.call_args.args[1]['messages'][1]['content']), 60000)
+        cues[-1]['text'] += '字'
+        replies = [self.answer('c00001'), self.answer('c00006'), self.answer('c00001', 'c00006')]
+        with patch.object(provider, '_request', side_effect=replies) as request:
+            result = provider.summarize({'cues': cues})
+        sources = [call.args[1]['messages'][1]['content'] for call in request.call_args_list]
+        self.assertTrue(all(len(source) <= 60000 for source in sources))
+        first, second, merged = map(json.loads, sources)
+        self.assertEqual([*first.items(), *second.items()], [(c['id'], c['text']) for c in cues])
+        self.assertEqual([c['cueIds'] for c in merged], [['c00001'], ['c00006']])
+        self.assertNotIn('citations', merged[0])
+        saved = validate_summary(result, cues)['chapters'][0]
+        self.assertEqual(saved['citations'], [cues[0], cues[-1]])
+
+    def test_reject_cross_batch_and_unseen_final_citations(self):
+        provider = NativeSummary('codex', 'unused')
+        cues = self.cues(7, '文' * 10000)
+        for replies in ([self.answer('c00007')],
+                        [self.answer('c00001'), self.answer('c00007'), self.answer('c00002')]):
+            with patch.object(provider, '_request', side_effect=replies), self.assertRaises(ValidationError):
+                provider.summarize({'cues': cues})
+
+    def test_combined_sources_keep_record_ids_and_attach_courseware_only_at_the_end(self):
+        provider = OpenAICompatibleSummarizer('http://localhost/v1', 'k', 'm')
+        cues = self.cues(7, '文' * 10000)
+        for cue in cues:
+            cue['sourceReplayId'] = 'first' if cue['start'] < 5 else 'second'
+        replay = dict(cues=cues, sourceRecords=[{'id': 'first'}, {'id': 'second'}],
+                      _material=dict(filename='sample.pdf', mediaType='application/pdf', data=b'example'))
+        replies = [self.answer('c00001'), self.answer('c00007'), self.answer('c00001', 'c00007')]
+        with patch.object(provider, '_request', side_effect=replies) as request:
+            result = provider.summarize(replay)
+        first, second, final = [call.args[1]['messages'][1]['content'] for call in request.call_args_list]
+        rows = json.loads(first) + json.loads(second)
+        self.assertEqual([(r['record'], r['start']) for r in rows], [(c['sourceReplayId'], c['start']) for c in cues])
+        self.assertEqual(sum(p['type'] == 'file' for p in final), 1)
+        self.assertEqual(validate_summary(result, cues)['chapters'][0]['citations'], [cues[0], cues[-1]])
+
+    def test_oversized_drafts_stop_without_looping(self):
+        provider = NativeSummary('codex', 'unused')
+        cues = self.cues(7, '文' * 10000)
+        def large_reply(path, body):
+            key = next(iter(json.loads(body['messages'][1]['content'])))
+            chapters = [dict(title=str(i), summary=str(i) * 5000, cueIds=[key]) for i in range(8)]
+            return {'choices': [{'message': {'content': json.dumps({'chapters': chapters})}}]}
+        with patch.object(provider, '_request', side_effect=large_reply) as request, self.assertRaises(GenerationError) as error:
+            provider.summarize({'cues': cues})
+        self.assertEqual(error.exception.code, 'AI_INPUT_LIMIT')
+        self.assertEqual(request.call_count, 2)
+
+    def test_partial_failure_preserves_version_and_retry_stores_only_final_result(self):
+        content = '\n\n'.join(f'{i}\n00:00:0{i},000 --> 00:00:0{i},500\n' + '文' * 10000 for i in range(1, 8))
+        rid = self.repo.import_replay(USER, payload(content=content))['id']
+        initial = {'chapters': [{'title': '旧标题', 'summary': '旧摘要', 'cueIds': ['c00001']}]}
+        self.repo.save_result(USER, rid, initial, 'ai')
+        provider = OpenAICompatibleSummarizer('http://localhost/v1', 'k', 'm')
+        service = ReplayService(self.repo, ai=provider)
+        self.addCleanup(service.close)
+        replies = [self.answer('c00001'), GenerationError('AI_TIMEOUT', '超时'),
+                   self.answer('c00001'), self.answer('c00007'), self.answer('c00001', 'c00007')]
+        with patch.object(provider, '_request', side_effect=replies):
+            failed = wait_job(self.repo, service.submit(USER, rid, 'ai')['id'])
+            self.assertEqual(failed['errorCode'], 'AI_TIMEOUT')
+            self.assertEqual(self.repo.get(USER, rid)['result']['version'], 1)
+            succeeded = wait_job(self.repo, service.submit(USER, rid, 'ai')['id'])
+            self.assertEqual(succeeded['status'], 'succeeded')
+        saved = self.repo.get(USER, rid)
+        self.assertEqual(saved['result']['version'], 2)
+        self.assertEqual(len(saved['cues']), 7)
+        self.assertEqual(saved['result']['chapters'][0]['cueIds'], ['c00001', 'c00007'])
 
 
 class ModelAdapterTests(unittest.TestCase):

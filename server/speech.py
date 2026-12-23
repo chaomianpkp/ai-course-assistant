@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import wave
 
 from server.domain import ValidationError
@@ -23,6 +24,9 @@ _LANGUAGES = {'auto', 'zh', 'en', 'ja', 'ko'}
 _BREAKS = set('。！？!?；;')
 _MARKERS = {'[blank_audio]', '[silence]', '(silence)', '[music]', '(music)'}
 _COMMAND_LIMIT = 20000
+# sherpa-onnx batches all WAV arguments into one tensor. A full lecture can
+# crash the native CTC decoder even when its command line fits the OS limit.
+_MAX_WINDOWS = 8
 
 
 class SpeechUnavailable(Exception):
@@ -49,7 +53,8 @@ def _batches(rows):
     groups, current, size = [], [], 0
     for name, origin, duration in rows:
         extra = len(name) + 1
-        if current and size + extra > _COMMAND_LIMIT:
+        if current and (len(current) >= _MAX_WINDOWS or size + extra > _COMMAND_LIMIT
+                        or duration != current[0][2]):
             groups.append(current)
             current, size = [], 0
         current.append((name, origin, duration))
@@ -57,6 +62,10 @@ def _batches(rows):
     if current:
         groups.append(current)
     return groups
+
+
+def _has_content(value):
+    return any(unicodedata.category(c)[0] in 'LNS' for c in value)
 
 
 def _cues(payload, origin, duration):
@@ -67,7 +76,7 @@ def _cues(payload, origin, duration):
     times = payload.get('timestamps') or []
     if not isinstance(tokens, list) or not isinstance(times, list) or len(tokens) != len(times) or not tokens:
         text = str(payload.get('text') or '').strip()
-        if not text or text.lower() in _MARKERS:
+        if not _has_content(text) or text.lower() in _MARKERS:
             return []
         return [{'start': round(origin, 3), 'end': round(origin + duration, 3), 'text': text}]
     cues, pending, times_of = [], [], []
@@ -79,11 +88,19 @@ def _cues(payload, origin, duration):
         start, last = times_of[0], times_of[-1]
         pending.clear()
         times_of.clear()
-        if not spoken or spoken.lower() in _MARKERS:
+        if not _has_content(spoken) or spoken.lower() in _MARKERS:
             return
         end = min(duration, max(last + 0.3, start + 0.2))
         if end > start:
-            cues.append({'start': round(origin + start, 3), 'end': round(origin + end, 3), 'text': spoken})
+            begin, finish = round(origin + start, 3), round(origin + end, 3)
+            if cues and cues[-1]['start'] == begin:
+                cues[-1]['text'] += spoken
+                cues[-1]['end'] = max(cues[-1]['end'], finish)
+            elif finish > begin:
+                # Do not let the trailing 300 ms pad obscure the next caption.
+                if cues and cues[-1]['start'] < begin:
+                    cues[-1]['end'] = min(cues[-1]['end'], begin)
+                cues.append({'start': begin, 'end': finish, 'text': spoken})
 
     previous = None
     for token, stamp in zip(tokens, times):
