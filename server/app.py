@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import shlex
 import sys
 import tempfile
 from http.cookies import CookieError, SimpleCookie
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit, unquote, parse_qs, quote
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from server.agent import CourseAgent
 from server.auth import Accounts, AuthError, COOKIE_NAME, session_cookie
 from server.domain import ConflictError, CourseImport, ValidationError
 from server.material_files import MaterialStore, MAX_COURSE_BYTES
@@ -22,6 +24,7 @@ from server.replays import ReplayRepository, ReplayService, QueueFullError
 from server.subtitles import parse_replay
 from server.summarizers import GenerationError
 from server.ai_settings import AISettings
+from server.ai_services import Services
 from server.speech import LocalSpeech, MAX_MEDIA_BYTES, MAX_WAV_BYTES, SpeechUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +37,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
     service.materials = materials
     accounts = accounts or Accounts(repository)
     settings = ai_settings or AISettings(Path(repository.path).with_name('ai-config.json'), service)
+    services = Services(repository, settings)
+    agent = CourseAgent(repository, materials, services)
     replays = service.repository
     speech = speech or LocalSpeech()
     index = dist / 'index.html'
@@ -135,6 +140,11 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 return self.json_response(200, materials.status(self.user['id']))
             if path == '/api/catalog/revision':
                 return self.json_response(200, {'revision': repository.revision(self.user['id']), 'userId': self.user['id']})
+            if path == '/api/study':
+                return self.json_response(200, {'items': agent.study.list(self.user['id'])})
+            study = re.fullmatch(r'/api/study/([a-f0-9]{24})', path)
+            if study:
+                return self.json_response(200, agent.study.detail(self.user['id'], study[1]))
             if path == '/api/catalog':
                 user = self.user['id']
                 revision = repository.revision(user)
@@ -159,11 +169,11 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 self.wfile.write(payload)
                 return
             if path == '/api/capabilities':
-                return self.json_response(200, dict(service.capabilities(), audioTranscription=speech.status()['ready']))
+                return self.json_response(200, dict(services.capabilities(self.user['id'], service.capabilities()), audioTranscription=speech.status()['ready']))
             if path == '/api/speech':
                 return self.json_response(200, speech.status())
             if path == '/api/settings/ai':
-                return self.json_response(200, settings.status())
+                return self.json_response(200, services.status(self.user['id']))
             if path == '/api/replays':
                 return self.json_response(200, {'replays': replays.list(self.user['id'])})
             match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/frames/(f[0-9]{5})', path)
@@ -300,12 +310,38 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
         def do_POST(self):
             try:
                 endpoint = urlsplit(self.path).path
+                if endpoint in ('/api/agent', '/api/agent/native'):
+                    body = self.read_body(maximum=96000)
+                    if not isinstance(body, dict):
+                        raise ValidationError('请求格式无效')
+                    if endpoint.endswith('/native'):
+                        if self.headers.get('Origin') or self.headers.get('Cookie'):
+                            raise ValidationError('本接口只供本机客户端连接')
+                        result = agent.native(self.headers.get('X-Keji-Agent', ''), body)
+                    else:
+                        self.require_user()
+                        result = agent.browser(self.user['id'], self.session_token(), body, self.server.server_port)
+                        if result.get('code'):
+                            # Only the fixed launcher path and public port. Never put the code in argv.
+                            argv = [sys.executable, str(ROOT / 'tools' / 'keji_agent.py'),
+                                    result['provider'], '--port', str(self.server.server_port)]
+                            if os.name == 'nt':
+                                result['command'] = '& ' + ' '.join("'" + a.replace("'", "''") + "'" for a in argv)
+                            else:
+                                result['command'] = shlex.join(argv)
+                    return self.json_response(200, result)
                 if endpoint in ('/api/auth/register', '/api/auth/login'):
                     body = self.read_body()
                     if endpoint.endswith('/register'):
                         return self.json_response(201, {'user': accounts.register(body)})
                     user, token = accounts.login(body)
                     return self.json_response(200, {'user': user}, [('Set-Cookie', session_cookie(token))])
+                if endpoint == '/api/settings/teaching':
+                    self.require_user()
+                    if self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
+                        raise AuthError(403, '请在本机课迹页面管理教学网账号')
+                    body = self.read_body(maximum=4096)
+                    return self.json_response(200, accounts.teaching_login(self.session_token(), body))
                 if endpoint == '/api/auth/logout':
                     self.check_request()
                     accounts.logout(self.session_token())
@@ -377,7 +413,10 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     result = replays.attach_captions(self.user['id'], attach[1], body)
                     return self.json_response(200 if result['duplicate'] else 201, result)
                 if endpoint == '/api/settings/ai':
-                    return self.json_response(200, settings.update(body))
+                    result = services.update(self.user['id'], body)
+                    if body.get('action') in ('configure', 'unlink'):
+                        agent.disconnect_profile(self.user['id'], body['provider'])
+                    return self.json_response(200, result)
                 if endpoint in ('/api/settings/ai/test', '/api/settings/ai/models'):
                     return self.json_response(200, settings.probe(body, models=endpoint.endswith('/models')))
                 if endpoint == '/api/courses':
@@ -399,7 +438,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     if not isinstance(body, dict):
                         raise ValidationError('请求必须是 JSON 对象')
                     if match[2] == 'jobs':
-                        return self.json_response(202, service.submit(self.user['id'], match[1], body.get('provider'), body.get('modalities'), body.get('materialFile')))
+                        return self.json_response(202, service.submit(self.user['id'], match[1], body.get('provider'), body.get('modalities'), body.get('materialFile'), override=services.replay(self.user['id'], body)))
                     return self.json_response(200, replays.confirm_task(self.user['id'], match[1], body))
                 if endpoint not in ('/api/imports', '/api/blackboard/imports'):
                     return self.json_response(404, {'error': '接口不存在'})
@@ -434,6 +473,9 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 summary_match = re.fullmatch(r'/api/replays/([a-f0-9]{24})/summary', path)
                 body = self.read_body()
                 homework = re.fullmatch(r'/api/homework/([a-f0-9]{24})', path)
+                study = re.fullmatch(r'/api/study/([a-f0-9]{24})', path)
+                if study:
+                    return self.json_response(200, agent.study.update(self.user['id'], study[1], body))
                 if homework:
                     return self.json_response(200, repository.save_homework(self.user['id'], body, homework[1]))
                 if summary_match:

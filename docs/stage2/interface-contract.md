@@ -26,6 +26,12 @@
 
 课表记录为schedules数组，含title、weekday（1至7）、startTime/endTime（HH:mm，北京时间）、periods、location、rawText、note、source。只记录课程页明确给出的每周安排，不推算日期和教学周次；未识别到课表时不编造记录。版本和来源规则与其他记录一致。
 
+## 课堂实录目录
+
+教学网快照的可选字段 `collection.recordings` 为最多 500 条的数组。每项只接受 `title`（1 至 200 字，禁止链接或凭据）和 `time`（北京时间，如 `2026-10-13 13:00:00`）。同一课程的时间和名称组合不能重复。不要提交观看地址。缺少此字段时保留上次目录并标记 `recordingsStale: true`，显式空数组表示本次已确认无课次。已转写的回放独立保留。
+
+`GET /api/catalog` 的 `collections[]` 在有实录快照时返回 `recordingsCheckedAt` 及 `recordings`，每项由后端补充当前账号和课程范围内的 `id`。转写后使用[回放接口](../stage3/api.md#语音转字幕与补充来源)关联。
+
 ## 个人作业
 
 使用学生会话。预览在浏览器内完成。示例为已有课程 `se` 的 `POST /api/homework` 请求。

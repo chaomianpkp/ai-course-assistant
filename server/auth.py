@@ -1,4 +1,5 @@
 """Student accounts and sessions in the existing SQLite file. Only scrypt password hashes are stored."""
+import base64
 import hashlib
 import hmac
 import os
@@ -77,6 +78,8 @@ class Accounts:
                     id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS teaching_logins (
+                    user_id TEXT PRIMARY KEY, key_id TEXT NOT NULL, sealed BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS temporary_passwords (
                     user_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS account_events (
@@ -182,6 +185,50 @@ class Accounts:
             self.drop_connector_keys(user['id'])
         return user
 
+    def teaching_login(self, token, body):
+        """Keep only the browser-sealed envelope. Recheck the session inside the transaction."""
+        if not isinstance(body, dict):
+            raise ValidationError('教学网登录设置格式无效')
+        action = body.get('action')
+        fields = {'userId', 'action'}
+        if action in ('save', 'clear', 'open'):
+            fields.add('revision')
+        if action == 'save':
+            fields.update(('keyId', 'sealed'))
+        if action not in ('status', 'save', 'clear', 'open') or set(body) != fields:
+            raise ValidationError('仅接受加密的教学网登录设置')
+        with closing(self.repository.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE' if action in ('save', 'clear') else 'BEGIN')
+            session = db.execute('SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?',
+                                 (digest_token(token), time.time())).fetchone()
+            if not session or session['user_id'] != body['userId'] or session['user_id'] == self.admin_id:
+                raise AuthError(403, '课迹账号已变化，请刷新页面')
+            user = session['user_id']
+            row = db.execute('SELECT key_id, sealed FROM teaching_logins WHERE user_id=?', (user,)).fetchone()
+            revision = row['key_id'] if row else ''
+            if action != 'status' and body['revision'] != revision:
+                raise AuthError(409, '登录设置已变化，请重新打开设置')
+            if action == 'open':
+                if not row:
+                    raise AuthError(409, '请先配置教学网账号')
+                return {'sealed': base64.b64encode(row['sealed']).decode('ascii')}
+            if action == 'save':
+                key_id = body['keyId']
+                if not isinstance(key_id, str) or not re.fullmatch('[0-9a-f]{32}', key_id) or key_id == revision:
+                    raise ValidationError('请重新保存登录设置')
+                try:
+                    sealed = base64.b64decode(body['sealed'], validate=True)
+                except (ValueError, TypeError):
+                    raise ValidationError('登录密文无效') from None
+                if not 48 <= len(sealed) <= 2048:
+                    raise ValidationError('登录密文长度无效')
+                db.execute('INSERT OR REPLACE INTO teaching_logins VALUES (?,?,?)', (user, key_id, sealed))
+                revision = key_id
+            elif action == 'clear':
+                db.execute('DELETE FROM teaching_logins WHERE user_id=?', (user,))
+                revision = ''
+            return {'revision': revision}
+
     def students(self):
         with closing(self.repository.connect()) as db:
             rows = db.execute('SELECT id, email, created_at AS createdAt FROM users '
@@ -231,6 +278,8 @@ class Accounts:
                     db.execute('INSERT OR REPLACE INTO orphaned_accounts VALUES (?,?,?,?)',
                                (target, row['email'], datetime.now(timezone.utc).isoformat(timespec='seconds'),
                                 self.admin_id))
+            # A replacement login must never inherit the previous student's campus credentials.
+            db.execute('DELETE FROM teaching_logins WHERE user_id=?', (target,))
             db.execute('DELETE FROM sessions WHERE user_id=?', (target,))
             db.execute('INSERT INTO account_events VALUES (?,?,?,?)',
                        (self.admin_id, target, action, datetime.now(timezone.utc).isoformat(timespec='seconds')))

@@ -403,3 +403,55 @@ class MaterialIsolationTests(unittest.TestCase):
         self.assertTrue(self.call('/api/materials/storage', {'directory': str(chosen)}, 'POST')[1]['custom'])
         self.assertEqual(Path(self.call('/api/materials/storage')[1]['directory']), chosen.resolve())
         self.assertFalse(self.call('/api/materials/storage', session=self.bob)[1]['custom'])
+
+
+class RecordingCatalogTests(unittest.TestCase):
+    def setUp(self):
+        from server.replays import ReplayRepository
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = CourseRepository(Path(folder.name) / 'catalog.sqlite')
+        self.replays = ReplayRepository(self.repo)
+        self.lesson = dict(title='第三讲', time='2026-10-10 13:00:00')
+        self.snapshot = dict(provider='pku-blackboard', courseKey='_1_1', checkedAt='2026-10-11T12:00:00Z',
+                             sections={k: dict(count=0, url='https://course.pku.edu.cn/content?course_id=_1_1')
+                                       for k in ('notices', 'assignments', 'courseware')})
+        self.body = dict(course=dict(id='pku_1_1', name='合成课'), collection=self.snapshot)
+
+    def sync(self):
+        self.repo.save_import(USER, CourseImport.parse(self.body))
+        return self.repo.catalog(USER)['collections'][0]
+
+    def test_partial_scan_keeps_previous_and_resync_preserves_replay(self):
+        self.snapshot['recordings'] = [self.lesson]
+        item = self.sync()['recordings'][0]
+        self.repo.save_import(OTHER, CourseImport.parse(self.body))
+        self.assertNotEqual(item['id'], self.repo.catalog(OTHER)['collections'][0]['recordings'][0]['id'])
+        self.assertEqual(self.sync()['recordings'], [item])
+        self.assertEqual(self.replays.list(USER), [])
+        self.assertEqual(self.repo.catalog('other-account')['collections'], [])
+        del self.snapshot['recordings']
+        self.assertTrue(self.sync()['recordingsStale'])
+        self.assertEqual(self.sync()['recordings'], [item])
+        payload = dict(courseId='pku_1_1', recordingId=item['id'], filename='lesson.srt', title='other',
+                       content='1\n00:00:01,000 --> 00:00:02,000\n合成示例')
+        self.repo.create_course(OTHER, self.body['course'])
+        with self.assertRaises(ValidationError):
+            self.replays.import_replay(OTHER, payload)
+        with self.assertRaises(ValidationError):
+            self.replays.import_replay(USER, dict(payload, recordingId='missing'))
+        self.assertFalse(self.replays.import_replay(USER, payload)['duplicate'])
+        self.assertTrue(self.replays.import_replay(USER, dict(payload, content=payload['content']+'新'))['duplicate'])
+        self.snapshot['recordings'] = []
+        self.assertEqual(self.sync()['recordings'], [])
+        self.assertEqual(self.replays.list(USER)[0]['title'], self.lesson['title'])
+        self.assertEqual(self.replays.list(USER)[0]['recordingId'], item['id'])
+        self.assertEqual(self.replays.list(OTHER), [])
+
+    def test_invalid_rows_cannot_replace_catalog(self):
+        for rows in [None, [self.lesson]*2, [dict(self.lesson, time='2026-02-30 12:00:00')],
+                     [dict(self.lesson, href='private')], [dict(self.lesson, title='token=private')]]:
+            self.snapshot['recordings'] = rows
+            with self.assertRaises(ValidationError):
+                self.sync()
+        self.assertEqual(self.repo.catalog(USER)['courses'], [])

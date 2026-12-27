@@ -13,10 +13,10 @@ output = args.output or ROOT.parent / name
 if not (ROOT / 'dist/index.html').is_file():
     raise SystemExit('Run npm run build first')
 folders = ['dist', 'server', 'browser-extension', 'examples', 'docs/stage3']
-files = ['README.md', '.env.example', 'start-keji.cmd', 'tools/start.ps1', 'tools/seed_demo.py', 'tools/backup.py', 'tools/prepare_speech.py']
+files = ['README.md', 'tools/keji_agent.py', '.env.example', 'start-keji.cmd', 'tools/start.ps1', 'tools/seed_demo.py', 'tools/backup.py', 'tools/prepare_speech.py']
 if args.with_speech:
     from prepare_speech import prepare, TARGET
-    prepare()
+    prepare('Windows', 'x64')
 with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
     for folder in folders:
         for path in (ROOT / folder).rglob('*'):

@@ -16,15 +16,12 @@ const busy = ref(false)
 const error = ref('')
 const note = ref('')
 const preview = ref(null)
-const expanded = ref(true)
-watch(() => data.loaded, (loaded) => {
-  if (loaded) expanded.value = data.replays.length === 0
-}, { once: true })
-watch(() => data.replays.length, (count, previous) => {
-  if (!data.loaded) return
-  if (count === 0) expanded.value = true
-  else if (previous === 0) expanded.value = false
-})
+const expanded = ref(false)
+watch([() => data.loaded, () => state.courseId, () => data.replays.length], () => {
+  if (!data.loaded || transcribing.value || videoFile.value) return
+  const matches = item => state.courseId === 'all' || state.courseId === item.courseId
+  expanded.value = !data.replays.some(matches) && !data.collections.some(c => matches(c) && c.recordings?.length)
+}, { immediate:true })
 function toggleImport(event) {
   event.preventDefault()
   expanded.value = !expanded.value
@@ -37,9 +34,9 @@ const payload = computed(() => ({
 }))
 watch([payload, () => form.newName], () => { preview.value = null }, { flush: 'sync' })
 watch(videoFile, () => { spoken.filename = ''; spoken.content = ''; note.value = ''; error.value = '' }, { flush: 'sync' })
-watch(() => [state.courseId, data.courses.length], () => {
+watch(() => [state.courseId, data.courses.length, data.loaded], () => {
   if (state.courseId !== 'all') form.courseId = state.courseId
-  else if (!form.courseId) form.courseId = data.courses[0]?.id || '__new__'
+  else if (!form.courseId && data.loaded) form.courseId = data.courses[0]?.id || '__new__'
 }, { immediate: true })
 function chooseVideo(event) {
   const file = event.target.files?.[0]
@@ -75,6 +72,7 @@ async function save() {
     if (data.error) throw new Error(`来源已保存，但刷新失败：${data.error}`)
     note.value = result.duplicate ? '相同来源已经保存，已打开原记录。' : '字幕已保存，可以生成摘要。'
     preview.value = null
+    expanded.value = false
     emit('imported', result.id)
   } catch (e) { error.value = e.message }
   finally { busy.value = false }

@@ -21,7 +21,7 @@ from server.app import handler_for
 from server.domain import ValidationError
 from server.repository import CourseRepository
 from server.replays import ReplayRepository, ReplayService
-from server.speech import LocalSpeech, SpeechUnavailable
+from server.speech import LocalSpeech, SpeechUnavailable, _cues
 from support import current_user, login
 
 USER = 'student-1'
@@ -47,6 +47,28 @@ class SpeechTests(unittest.TestCase):
                            (wav_bytes(0), 'en'), (wav_bytes(960001), 'auto'), (wav_bytes()[:-1], 'zh')]:
             with self.subTest(size=len(data), lang=lang), self.assertRaises(ValidationError):
                 self.speech.transcribe(data, lang)
+
+    def test_skip_punctuation_and_stop_caption_at_next_start(self):
+        self.assertEqual(_cues({'tokens':['.'], 'timestamps':[29.94]}, 0, 30), [])
+        self.assertEqual(_cues({'text':'。……'}, 0, 30), [])
+        self.assertEqual(_cues({'text':'AI 2.0'}, 0, 30)[0]['text'], 'AI 2.0')
+        rows = _cues({'tokens':['好。','嗯。'], 'timestamps':[1.0,1.1]}, 30, 30)
+        self.assertEqual(rows[0]['end'], 31.1)
+        self.assertEqual(rows[1]['start'], 31.1)
+
+    def test_two_hour_audio_limits_native_batch_and_preserves_offsets(self):
+        rows = [(f'w{i:04d}.wav', i * 30, 30 if i < 239 else 12) for i in range(240)]
+        sizes = []
+        def recognize(args, **kwargs):
+            files = [name for name in args if name.endswith('.wav')]
+            sizes.append(len(files))
+            return CompletedProcess(args, 0, stdout=b'\n'.join(json.dumps({'text': name}).encode() for name in files))
+        with patch.object(self.speech, 'paths', return_value=('cli', 'model', 'tokens')), \
+                patch('server.speech.subprocess.run', side_effect=recognize):
+            cues = self.speech._run(self.root, rows, 'auto')
+        self.assertEqual(sizes, [8] * 29 + [7, 1])
+        self.assertEqual([(c['text'], c['start'], c['end']) for c in cues],
+                         [(name, origin, origin + duration) for name, origin, duration in rows])
 
     def test_silent_track_does_not_invent_captions_or_start_the_engine(self):
         with patch('server.speech.subprocess.run') as run:
