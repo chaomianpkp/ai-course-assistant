@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -57,10 +58,22 @@ class ReleaseTests(unittest.TestCase):
         old.mkdir()
         new.mkdir()
         link = self.root / 'current'
-        try:
-            link.symlink_to(old, target_is_directory=True)
-        except OSError:
-            self.skipTest('Directory symlinks unavailable')
+        if os.name == 'nt':
+            # Windows cannot atomically replace a directory symlink. Model the
+            # pointer as a file, keeping real replace operations and failures.
+            def write_pointer(path, target, target_is_directory=False):
+                self.assertTrue(target_is_directory)
+                path.write_text(str(target), encoding='utf8')
+
+            def read_pointer(path, strict=False):
+                self.assertEqual(path, link)
+                return Path(path.read_text(encoding='utf8'))
+
+            for method, implementation in [('symlink_to', write_pointer), ('resolve', read_pointer)]:
+                pointer = patch.object(type(link), method, implementation)
+                pointer.start()
+                self.addCleanup(pointer.stop)
+        link.symlink_to(old, target_is_directory=True)
         for failure in ('backup', 'start', 'status', None):
             actions = []
 
