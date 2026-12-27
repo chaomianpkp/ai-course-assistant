@@ -9,13 +9,44 @@ import MatchedText from '../components/MatchedText.vue'
 import TeachingLogin from '../components/TeachingLogin.vue'
 
 const port = import.meta.env.DEV ? '8765' : window.location.port
-const { data, history, connector, load } = useCourseStore()
+const { data, history, connector, load, importBundle } = useCourseStore()
 const { state } = usePlatform()
 const { push, query } = useRouter()
 const openAgent = inject('openAgent')
 const showHelp = inject('showHelp')
 const message = ref('')
 const error = ref('')
+const filePicker = ref(null)
+const pending = ref(null)
+const saving = ref(false)
+async function chooseFile(event) {
+  const file = event.target.files[0]
+  event.target.value = ''
+  pending.value = null
+  error.value = message.value = ''
+  if (!file) return
+  saving.value = true
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error('课程文件不能超过 2 MB')
+    const bundle = JSON.parse(await file.text())
+    if (typeof bundle?.course?.name !== 'string' || !Array.isArray(bundle.materials) ||
+        !Array.isArray(bundle.deadlines)) throw new Error('请使用包含课程、资料和截止事项的课迹 JSON 文件')
+    pending.value = bundle
+    showImport.value = true
+  } catch (e) {
+    error.value = e instanceof SyntaxError ? '无法读取，请选择有效的 JSON 文件' : e.message
+  } finally { saving.value = false }
+}
+async function confirmFile() {
+  saving.value = true
+  error.value = ''
+  try {
+    await importBundle(pending.value)
+    pending.value = null
+    message.value = '课程已导入'
+  } catch (e) { error.value = e.message }
+  finally { saving.value = false }
+}
 const { keyword, category, limit, showImport } = useListState({
   keyword:'', category:'all', limit:12, showImport:null,
 }, state)
@@ -90,12 +121,28 @@ async function showHistory(id) {
       <div class="actions">
         <button class="ghost" :disabled="data.loading" @click="load">刷新导入结果</button>
         <button class="primary" :aria-expanded="importing" aria-controls="import" @click="showImport = !importing">
-          {{ importing ? '收起导入' : '导入教学网课程' }}
+          {{ importing ? '收起导入' : data.user?.shared ? '导入课程' : '导入教学网课程' }}
         </button>
       </div>
     </header>
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
-    <section v-show="importing" id="import" class="detail import-box" aria-label="教学网导入">
+    <section v-if="data.user?.shared" v-show="importing" id="import" class="detail import-box" aria-label="导入课程">
+      <h2>导入课程文件</h2>
+      <p class="meta">选择课迹 JSON 文件，核对后保存到当前账号。教学网助手仅支持本机版。</p>
+      <input ref="filePicker" hidden type="file" accept=".json,application/json" aria-label="选择课程文件" :disabled="saving" @change="chooseFile">
+      <div class="actions">
+        <button class="ghost" :disabled="saving" @click="filePicker.click()">{{ pending ? '重新选择' : '选择文件' }}</button>
+        <span v-if="message" class="note ok" role="status">{{ message }}</span>
+      </div>
+      <template v-if="pending">
+        <p>{{ pending.course.name }} · 资料 {{ pending.materials.length }} 条 · 截止事项 {{ pending.deadlines.length }} 条</p>
+        <div class="actions">
+          <button class="primary" :disabled="saving" @click="confirmFile">确认导入</button>
+          <button class="ghost" :disabled="saving" @click="pending=null">取消</button>
+        </div>
+      </template>
+    </section>
+    <section v-else v-show="importing" id="import" class="detail import-box" aria-label="教学网导入">
       <h2>从北大教学网导入</h2>
       <p>进入教学网课程，点 Chrome 工具栏的「课迹导入助手」。核对课程和账号后，点「确认导入课迹」。</p>
       <div class="actions">
@@ -128,7 +175,7 @@ async function showHistory(id) {
         </select>
         <button v-if="terms.length || category !== 'all'" class="link" @click="resetFilters">清除筛选</button>
       </div>
-      <div v-if="recordings.length" class="recordings">
+      <div v-if="!data.user?.shared && recordings.length" class="recordings">
         <button v-for="s in recordings" :key="s.courseId" class="link" @click="state.courseId = s.courseId; push('/replay')">
           {{ state.courseId === 'all' ? courseName(s.courseId) + ' · ' : '' }}课堂实录 {{ s.recordings.length }} 讲{{ s.recordingsStale ? '（上次目录）' : '' }} →
         </button>
@@ -181,7 +228,7 @@ async function showHistory(id) {
           </div>
         </article>
         <button v-if="visible.length > limit" class="ghost more" @click="limit += 12">加载更多 · 剩余 {{ visible.length - limit }} 条</button>
-        <p v-if="!visible.length && !(category === 'all' && replaySources.length)" class="empty">{{ data.loading ? '正在读取资料…' : terms.length || category !== 'all' ? '没有匹配的资料，请调整搜索词或清除筛选。' : '这门课暂无资料，可在上方导入教学网课程。' }}</p>
+        <p v-if="!visible.length && !(category === 'all' && replaySources.length)" class="empty">{{ data.loading ? '正在读取资料…' : terms.length || category !== 'all' ? '没有匹配的资料，请调整搜索词或清除筛选。' : '这门课暂无资料，可在上方导入课程。' }}</p>
       </template>
     </section>
   </main>

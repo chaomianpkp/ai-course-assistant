@@ -1,4 +1,4 @@
-"""Local-only API and production SPA server. Python 3.10+, standard library only."""
+"""Course API and production SPA server. Python 3.10+, standard library only."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -17,6 +17,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.agent import CourseAgent
 from server.auth import Accounts, AuthError, COOKIE_NAME, session_cookie
+from server.deployment import Deployment
 from server.domain import ConflictError, CourseImport, ValidationError
 from server.material_files import MaterialStore, MAX_COURSE_BYTES
 from server.repository import CourseRepository
@@ -31,13 +32,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_BODY = 2 * 1024 * 1024
 
 
-def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings=None, speech=None, accounts=None):
+def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings=None, speech=None, accounts=None, deployment=None):
     materials = MaterialStore(repository.path, ROOT)
     service = replay_service or ReplayService(ReplayRepository(repository))
     service.materials = materials
     accounts = accounts or Accounts(repository)
     settings = ai_settings or AISettings(Path(repository.path).with_name('ai-config.json'), service)
-    services = Services(repository, settings)
+    services = Services(repository, settings, shared=bool(deployment))
     agent = CourseAgent(repository, materials, services)
     replays = service.repository
     speech = speech or LocalSpeech()
@@ -51,6 +52,18 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
         def setup(self):
             super().setup()
             self.connection.settimeout(180)
+
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            if deployment and not deployment.permits(self.headers, self.command, urlsplit(self.path).path):
+                self.json_response(403, {'error': '服务器未开放此操作，或请求来源不匹配'})
+                return False
+            return True
+
+        def cookie(self, token):
+            value = session_cookie(token) if token else session_cookie('', 0)
+            return value + ('; Secure' if deployment and deployment.secure else '')
 
         def json_response(self, status, data, headers=()):
             body = json.dumps(data, ensure_ascii=False).encode()
@@ -117,8 +130,10 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
         def get_response(self):
             path = urlsplit(self.path).path
             if path == '/api/health':
+                if deployment:
+                    return self.json_response(200, {'status': 'ok', 'mode': 'server', 'build': build})
                 return self.json_response(200, {'status': 'ok', 'mode': 'local-single-user', 'build': build, 'pid': os.getpid()})
-            if path.startswith('/api/') and self.headers.get('Host','') not in {f'{h}:{self.server.server_port}' for h in ('127.0.0.1','localhost')}:
+            if not deployment and path.startswith('/api/') and self.headers.get('Host','') not in {f'{h}:{self.server.server_port}' for h in ('127.0.0.1','localhost')}:
                 return self.json_response(403, {'error':'只允许本机域名访问'})
             if path.startswith('/api/'):
                 if path.startswith('/api/admin/'):
@@ -130,7 +145,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     return self.json_response(404, {'error': '接口不存在'})
                 self.require_user(allow_admin=path == '/api/auth/me')
             if path == '/api/auth/me':
-                return self.json_response(200, {'user': self.user})
+                return self.json_response(200, {'user': dict(self.user, shared=True) if deployment else self.user})
             if path == '/api/connector':
                 origin = self.headers.get('Origin')
                 if origin and origin not in {f'http://127.0.0.1:{self.server.server_port}', 'http://127.0.0.1:5173', f'http://localhost:{self.server.server_port}', 'http://localhost:5173'}:
@@ -241,6 +256,11 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 raise AuthError(403, '仅管理员可操作')
 
         def check_request(self, extension=False):
+            if deployment:
+                # Host and Origin have already been checked for every method.
+                if extension:
+                    raise AuthError(403, '服务器不接受本机扩展连接码')
+                return
             allowed = {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1')
                        for port in (5173, self.server.server_port)}
             host = self.headers.get('Host', '')
@@ -314,6 +334,8 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     body = self.read_body(maximum=96000)
                     if not isinstance(body, dict):
                         raise ValidationError('请求格式无效')
+                    if deployment and (body.get('action') == 'pair' or body.get('provider') not in (None, 'api')):
+                        raise AuthError(403, '服务器不支持本机客户端配对')
                     if endpoint.endswith('/native'):
                         if self.headers.get('Origin') or self.headers.get('Cookie'):
                             raise ValidationError('本接口只供本机客户端连接')
@@ -335,7 +357,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                     if endpoint.endswith('/register'):
                         return self.json_response(201, {'user': accounts.register(body)})
                     user, token = accounts.login(body)
-                    return self.json_response(200, {'user': user}, [('Set-Cookie', session_cookie(token))])
+                    return self.json_response(200, {'user': user}, [('Set-Cookie', self.cookie(token))])
                 if endpoint == '/api/settings/teaching':
                     self.require_user()
                     if self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
@@ -345,7 +367,7 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
                 if endpoint == '/api/auth/logout':
                     self.check_request()
                     accounts.logout(self.session_token())
-                    return self.json_response(200, {'ok': True}, [('Set-Cookie', session_cookie('', 0))])
+                    return self.json_response(200, {'ok': True}, [('Set-Cookie', self.cookie(''))])
                 if endpoint.startswith('/api/admin/'):
                     self.require_admin()
                     match = re.fullmatch(r'/api/admin/users/([a-f0-9]{24})/(email|reset|delete)', endpoint)
@@ -526,16 +548,33 @@ def handler_for(repository, dist=ROOT / 'dist', replay_service=None, ai_settings
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--bind', default=os.getenv('KEJI_BIND') or '127.0.0.1')
+    parser.add_argument('--port', type=int, default=os.getenv('KEJI_PORT') or '8765')
+    parser.add_argument('--public-origin', default=os.getenv('KEJI_PUBLIC_ORIGIN') or '')
     parser.add_argument('--db', default=os.environ.get('KEJI_DB_PATH') or str(ROOT / '.local-data' / 'courses.sqlite3'))
     args = parser.parse_args()
+    try:
+        deployment = Deployment.parse(args.bind, args.port, args.public_origin)
+    except ValueError as error:
+        parser.error(str(error))
+    if deployment:
+        os.umask(0o077)
+        if not (ROOT / 'dist/index.html').is_file():
+            parser.error('请先运行 npm run build 并部署 dist 目录')
+        db = Path(args.db)
+        if not db.is_absolute() or db.resolve().is_relative_to(ROOT.resolve()):
+            parser.error('服务器模式请用 KEJI_DB_PATH 指定项目目录外的绝对数据库路径')
+        if any(db.with_name(name).exists() for name in ('agent-local.json', 'ai-config.json', 'materials-dir.json')):
+            parser.error('服务器数据目录不能混用本机客户端、模型或资料目录配置')
     try:
         repository = CourseRepository(args.db)
     except RuntimeError as error:
         raise SystemExit(str(error))
     service = ReplayService(ReplayRepository(repository))
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(repository, replay_service=service))
-    print(f'课迹本地服务：http://127.0.0.1:{args.port}', flush=True)
+    handler = handler_for(repository, replay_service=service, deployment=deployment)
+    server = ThreadingHTTPServer((args.bind, args.port), handler)
+    address = deployment.origin if deployment else f'http://127.0.0.1:{args.port}'
+    print(('课迹服务：' if deployment else '课迹本地服务：') + address, flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

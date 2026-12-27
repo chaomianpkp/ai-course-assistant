@@ -14,12 +14,15 @@ LABELS = {'codex':'Codex', 'claude':'Claude Code', 'claude-cogai':'Claude Code �
 
 
 class Services:
-    def __init__(self, repo, settings):
+    def __init__(self, repo, settings, shared=False):
+        self.shared = shared
         self.repo, self.settings = repo, settings
         with closing(repo.connect()) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS ai_choice (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL)')
 
     def current(self, uid):
+        if self.shared:
+            return 'api' if self.settings.config else ''
         with closing(self.repo.connect()) as db:
             row = db.execute('SELECT provider FROM ai_choice WHERE user_id=?', (uid,)).fetchone()
         if row:
@@ -29,6 +32,9 @@ class Services:
     def status(self, uid):
         with self.settings.lock:
             active = self.current(uid)
+            if self.shared:
+                return dict(active=active, configured=['api'] if active else [], activeReady=bool(active),
+                            activeLabel='服务器 API' if active else '', localOwner=False)
             profiles = local_agent.profiles(self.repo.path, uid)
             options = list(profiles)
             directories = {k:v for k,v in profiles.items() if v.startswith(('~/.codex', '~/.claude'))}

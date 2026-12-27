@@ -46,3 +46,66 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run test:e2e
+      - run: node tests/deployment.e2e.mjs
+
+  package-linux:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'chaomianpkp/ai-course-assistant'
+    needs: [unit-and-build, browser-flow]
+    runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci && npm run build
+      - id: pack
+        run: |
+          python3 tools/package_linux.py
+          python3 -m zipfile -e site.zip "$RUNNER_TEMP/site"
+          (cd "$RUNNER_TEMP/site" && python3 server/app.py --help)
+          echo "digest=$(sha256sum site.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: keji-${{ steps.pack.outputs.digest }}
+          path: site.zip
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    needs: package-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: keji-group4
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.package-linux.outputs.artifact }}
+          merge-multiple: true
+      - name: Deploy verified main to group 4
+        env:
+          SSH_KEY: ${{ secrets.KEJI_DEPLOY_KEY }}
+          HOST_KEY: ${{ secrets.KEJI_KNOWN_HOSTS }}
+          ARTIFACT: ${{ needs.package-linux.outputs.artifact }}
+        run: |
+          set -eu
+          if [ -z "$SSH_KEY" ] || [ -z "$HOST_KEY" ]; then
+            echo "::error::Missing KEJI_DEPLOY_KEY or KEJI_KNOWN_HOSTS"
+            exit 1
+          fi
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -f "$dir/key" "$dir/hosts"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$dir/key"
+          printf '%s\n' "$HOST_KEY" > "$dir/hosts"
+          unset SSH_KEY HOST_KEY
+          ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" \
+            -p 1021 -i "$dir/key" group4@8.130.213.80 "publish $GITHUB_SHA $ARTIFACT" < site.zip

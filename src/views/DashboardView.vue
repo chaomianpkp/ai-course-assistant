@@ -78,15 +78,15 @@ const sourceSummary = chapter => {
       </div>
       <div v-if="courses.length" class="actions">
         <button class="ghost" :disabled="data.loading" @click="load">{{ data.loading ? '刷新中…' : '刷新课程数据' }}</button>
-        <button class="primary" @click="push('/materials?import=1')">导入教学网课程</button>
+        <button class="primary" @click="push('/materials?import=1')">{{ data.user?.shared ? '导入课程文件' : '导入教学网课程' }}</button>
       </div>
     </header>
     <section v-if="data.loaded && !data.courses.length" class="welcome">
       <div>
         <h2>先添加一门课</h2>
-        <p>从教学网同步通知、作业、课件和回放目录。也可以直接添加作业，创建自己的课程。</p>
+        <p>{{ data.user?.shared ? '导入课程文件，或添加作业来创建课程。' : '从教学网同步通知、作业、课件和回放目录。也可以直接添加作业，创建自己的课程。' }}</p>
         <div class="actions">
-          <button class="primary" @click="push('/materials?import=1')">导入教学网课程</button>
+          <button class="primary" @click="push('/materials?import=1')">{{ data.user?.shared ? '导入课程文件' : '导入教学网课程' }}</button>
           <button class="ghost" @click="push('/replay')">导入本地视频</button>
         </div>
       </div>

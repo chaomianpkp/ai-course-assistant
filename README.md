@@ -50,6 +50,73 @@ npm start
 
 `npm` 脚本会探测 `py -3`、`python`、`python3`；解释器不在 PATH 时，设置 `KEJI_PYTHON` 为绝对路径。开发时分别运行 `npm run api` 与 `npm run dev`，打开 <http://127.0.0.1:5173>；API 默认端口 8765，变更时同时修改 Vite 代理。
 
+## 部署
+
+默认运行方式仍只监听本机。第四组课程机为 `8.130.213.80`，SSH 端口为 `1021`。**网页端口和映射尚待老师确认**。需要分别确认容器内的监听端口、对外端口、持久化目录和常驻进程许可。不得将 SSH 端口填成网页端口。仅在获得部署授权后操作课程机。
+
+### 准备发布包
+
+开发电脑使用 Node 22.12+ 和 Python 3.10+，执行 `npm ci`、`npm run build`、`python tools/package_release.py --output keji.zip`。只传发布包，不传数据库、个人配置、凭据和原始课程资料。Linux 运行只需 Python 3.10+（含 SQLite），无需 Node 或 Docker。把压缩包放入第四组用户目录，用 `python3 -m zipfile -e keji.zip release` 解压，进入 `release/keji-stage3`。
+
+### Linux 启停与验收
+
+先在可信终端设置 `KEJI_PORT`、`WEB_PORT` 和 `DATA_DIR`，分别表示内部端口、外部端口、代码目录外的本组专用持久化绝对目录。端口可以不同。脚本不自动读取 .env 文件。以下 HTTP 示例仅适用于受控的合成数据演示。正式账号和真实资料应通过受信任的 HTTPS 入口访问，入口须保留外部 Host，后端仅向该入口开放。不同端口不能隔离同一 IP 下的浏览器 Cookie，不要在共享 IP 上使用真实密码。
+
+```bash
+export KEJI_PORT="${KEJI_PORT:?先指定内部端口}"
+export KEJI_BIND=0.0.0.0
+export KEJI_PUBLIC_ORIGIN="http://8.130.213.80:${WEB_PORT:?先确认外部端口}"
+export KEJI_DB_PATH="${DATA_DIR:?先指定持久化目录}/courses.sqlite3"
+python3 tools/deploy.py check
+python3 tools/deploy.py start
+python3 tools/deploy.py status
+```
+
+- 访问地址只填协议、IPv4 和非默认端口，不含尾斜杠。若 HTTPS 由同机代理提供，使用 `KEJI_BIND=127.0.0.1` 和实际的 `https://` 地址。监听地址不会自动开通公网映射。
+- 数据目录须归当前用户且权限为 700。库、附件目录 `materials/`、日志 `keji.log` 和进程记录写入这里。请保留发布目录直至旧服务停止。先等任务完成，升级前执行 `python3 tools/deploy.py stop` 并备份整个数据目录。同一安装重启用 `python3 tools/deploy.py restart`。后台进程可脱离终端，不保证容器重建后自行恢复。
+- 如需 AI，由管理员将 `KEJI_AI_BASE_URL`、`KEJI_AI_MODEL`、`KEJI_AI_API_KEY` 注入服务环境。不要在客户端或仓库保存密钥。服务端不使用个人 CLI 账号。启用共享模型前需限制访问范围和费用。未配置时仍可管理课程和查看已有记录。
+- 服务器版从「课程资料」选择课迹 JSON 文件，核对数量后导入。示例见 `examples/software-engineering.json`。教学网扩展配对、校园卡登录、选讲下载和自定义本机存储目录只在本机版提供。Linux 语音转写需另备 ffmpeg、适配 Linux 的 sherpa-onnx 离线程序、SenseVoice 模型及词表，路径见 `.env.example`。缺少这些组件不影响基础网页运行。
+- `status` 只检查内部监听。在另一台电脑请求 `http://8.130.213.80:网页端口/api/health`，应返回 `status=ok`、`mode=server` 和构建文件名。核实未登录访问课程返回 401、两个账号互不可见、同一账号跨设备能看到课程、回放和学习任务完成状态。关闭开发电脑的本机服务再复查。仅 SSH 转发不能满足公网验收。
+- 本地验证用 `npm test`、`npm run build`、`node tests/deployment.e2e.mjs` 和 `npm run test:e2e`。部署浏览器测试在本机临时数据库运行，可设置 `KEJI_DEPLOY_TEST_PORT` 避开已有服务。
+### 第四组自动部署
+
+仅原仓库 `main` 的 push 在单元测试、构建和浏览器检查通过后发布。PR 不运行发布任务。工作流生成最小 Linux 包，解压检查依赖后上传。部署任务使用独立 SSH 密钥传包，服务器从 GitHub 公开 API 核对工作流、提交、最新主分支和包内容摘要。服务器必须能访问 GitHub API，且 Actions 执行机必须能连接课程机的 SSH 端口。
+
+首次启用由第四组维护者完成。
+
+1. 修改课程机初始密码。保留原有 `~/keji-22/service.sh` 的挂载检查、配置和备份逻辑，在同目录创建 `current` 软链接指向正在使用的 `release-*` 目录，将脚本的工作目录改为 `"$BASE/current"`，执行 `./service.sh status`。保留旧版本供回滚。
+2. 将已审查的 `tools/receive_release.py` 放在 `~/keji-22/ops22/`，独立于发布目录。为部署单独生成 SSH 密钥，仅将公钥以 `restrict,command="/usr/local/bin/python3 -I /home/group4/keji-22/ops22/receive_release.py" ssh-ed25519 …` 形式加入第四组的 `authorized_keys`。先确认解释器和主目录路径。禁止使用个人登录密钥。接收脚本有变化时需单独审核更新。
+3. 在仓库 Settings → Secrets and variables → Actions 设置仓库级 `KEJI_DEPLOY_KEY`（专用私钥全文）和 `KEJI_KNOWN_HOSTS`（已核实的 `[8.130.213.80]:1021` 主机公钥记录）。不要在日志、聊天或工单中粘贴私钥。限制可修改工作流和主分支的成员。撤销部署时同时移除该公钥与 Secrets。
+4. 合并后检查 Actions 的 deploy 日志和服务器 `./service.sh status`。发布会短暂停服，备份后切换版本。启动或健康检查失败时尝试切回旧程序，任务仍报错。不会自动覆盖数据库，涉及不兼容的表结构变更时应暂停发布并人工迁移。旧版本和快照需定期检查占用。内网健康检查通过仍需单独验证公网访问。
+
+### 服务器备份与恢复
+
+数据目录放在已确认挂载的私有卷上，每次启动前检查挂载和已有数据库，避免卷丢失后误建空库。指定独立的私有备份目录 `BACKUP_DIR`，不要放在数据目录内。升级前暂停写入，等任务完成后停服。以下命令在发布目录执行。
+
+```sh
+umask 077
+snap="${BACKUP_DIR:?请指定备份目录}/$(date -u +%Y%m%dT%H%M%SZ)"
+python3 tools/snapshot.py backup "${DATA_DIR:?请指定数据目录}" "$snap"
+python3 tools/snapshot.py verify "$snap"
+```
+
+恢复时选定已校验的快照，将 `RESTORE_DIR` 指向不存在的新目录，执行 `python3 tools/snapshot.py restore "$snap" "${RESTORE_DIR:?请指定新目录}"`。恢复会重定位附件并清除登录会话。停服后把启动配置中的数据目录和 `KEJI_DB_PATH` 指向恢复位置，重启并核对课程及附件，再决定是否保留旧库。快照包含账号信息和关联资料，须限制访问并另存到受保护的独立存储。手动快照不包含程序、环境配置或日志。
+
+### Linux 离线转写
+
+在 x86_64 Linux 上首次安装需要联网，或提前将脚本列出的三个文件按指定名称放入缓存。安装器校验文件后写入新目录。将以下环境变量加入服务启动环境，再重启服务，用示例视频确认可生成字幕。
+
+```sh
+speech="$HOME/keji-speech"
+python3 tools/install_linux_speech.py "$speech" --cache "$HOME/.cache/keji-speech"
+export KEJI_FFMPEG="$speech/ffmpeg"
+export KEJI_SENSEVOICE_CLI="$speech/bin/sherpa-onnx-offline"
+export KEJI_SENSEVOICE_MODEL="$speech/model.int8.onnx"
+export KEJI_SENSEVOICE_TOKENS="$speech/tokens.txt"
+export LD_LIBRARY_PATH="$speech/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+
 ## 使用
 
 第一次用课迹，可以点登录页的「登录帮助」，或登录后点导航里的「帮助」。输入「插件」「转写」「作业」等关键词即可查找操作步骤和常见问题。查看帮助无需配置 AI。

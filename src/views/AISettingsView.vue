@@ -153,7 +153,15 @@ onMounted(reload)
 </script>
 
 <template>
-  <main class="page ai-settings-page">
+  <main v-if="data.user?.shared" class="page ai-settings-page">
+    <h1>AI 服务设置</h1>
+    <p v-if="error" role="alert" class="note">{{ error }}</p>
+    <section v-else class="detail" role="status">
+      <h2>{{ !settings ? '正在读取…' : settings.activeReady ? '服务器 AI 已启用' : '服务器暂未配置 AI' }}</h2>
+      <p>由管理员统一配置。生成时，问题和相关课程内容会发送给服务器指定的模型。</p>
+    </section>
+  </main>
+  <main v-else class="page ai-settings-page">
     <h1>AI 服务设置</h1>
     <div class="summary-line" role="status">
       <span>当前使用 <strong>{{ settings ? settings.activeLabel || '尚未选择' : '读取中…' }}</strong><span v-if="settings?.active && !settings.activeReady"> · 配置不可用</span></span>
