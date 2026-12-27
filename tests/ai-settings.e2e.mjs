@@ -89,11 +89,11 @@ try {
   await check('native clients explain tool scope in settings and the course assistant', async () => {
     const guide = page.getByText('本机账号与数据范围', {exact:true})
     await guide.click()
-    await page.getByText(/原生客户端沿用所选账号的工具和权限设置/).waitFor()
+    await page.getByText(/课程助手只检索所选课程，字幕整理不接入课程工具/).waitFor()
     await guide.click()
     await page.getByRole('button', {name:/课程助手/}).click()
     const panel = page.getByRole('complementary', {name:'课程助手'})
-    await panel.getByText(/客户端还可按自身权限使用文件、网络等工具/).waitFor()
+    await panel.getByText(/本机客户端已禁用命令执行/).waitFor()
     await panel.getByRole('button', {name:'收起'}).click()
   })
   await check('Codex 配置失败保留弹窗草稿，取消后可单独确认解除', async () => {

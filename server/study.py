@@ -108,11 +108,26 @@ class StudyStore:
 
     @staticmethod
     def _current(db, uid, course, record, payload):
-        versions = {record: payload['recordVersion']}
-        if payload.get('requirementId'):
-            versions[payload['requirementId']] = payload['requirementVersion']
-        return all(db.execute('SELECT 1 FROM records WHERE user_id=? AND course_id=? AND id=? AND version=?',
-                              (uid, course, rid, number)).fetchone() for rid, number in versions.items())
+        # A newly synced counterpart can change the assignment without
+        # bumping either recorded version. Resolve it in this transaction.
+        rows = db.execute("""SELECT data, version FROM records
+                           WHERE user_id=? AND course_id=? AND kind IN ('deadline','material')
+                           ORDER BY updated_at DESC, id""", (uid, course))
+        catalog = {'deadlines': [], 'materials': []}
+        selected = None
+        for row in rows:
+            entry = dict(json.loads(row['data']), version=row['version'])
+            if entry['kind'] == 'material' and entry.get('category') != '作业要求':
+                continue
+            catalog[entry['kind'] + 's'].append(entry)
+            if entry['id'] == record:
+                selected = entry
+        if not selected:
+            return False
+        current = assignment_context(catalog, selected)
+        return (current['recordId'] == record and
+                all(current.get(k) == payload.get(k)
+                    for k in ('recordVersion', 'requirementId', 'requirementVersion')))
 
     @staticmethod
     def _insert(db, uid, course, kind, record, title, version, payload):

@@ -108,11 +108,35 @@ export async function checkRecordings(chromium, browser, base, check) {
           {title:'第二讲',time:'2026-09-17 08:00:00'},{title:'第四讲',time:'2026-10-14 08:00:00'}]},
     }})
     async function selectLesson(action = '开始分析') {
-      const pop = context.waitForEvent('page', {timeout:6000})
-      const title = selectedTitle()
-      if (action === '重新分析') await catalog.getByRole('button',{name:action}).click()
-      else await catalog.locator('article').filter({hasText:title}).getByRole('button',{name:action}).click()
-      return pop
+      const scope = action === '重新分析' ? catalog : catalog.locator('article').filter({hasText:selectedTitle()})
+      // Let Playwright attach its offline routes to the blank tab before the
+      // extension navigates. Keep the real tab, mute, URL and message flow.
+      await worker.evaluate(() => {
+        const create = chrome.tabs.create
+        const attached = new Promise(resolve => {
+          globalThis.releaseTab = () => {
+            chrome.tabs.create = create
+            delete globalThis.releaseTab
+            resolve()
+          }
+        })
+        chrome.tabs.create = async options => {
+          chrome.tabs.create = create
+          const tab = await create.call(chrome.tabs, options)
+          await attached
+          return tab
+        }
+      })
+      try {
+        const [tab] = await Promise.all([
+          context.waitForEvent('page', {timeout:6000}),
+          scope.getByRole('button',{name:action}).click({timeout:6000}),
+        ])
+        await tab.waitForLoadState('domcontentloaded', {timeout:6000})
+        return tab
+      } finally {
+        await worker.evaluate(() => globalThis.releaseTab())
+      }
     }
     await check('课堂实录按课程和日期筛选，浏览目录时不获取媒体',async () => {
       assert.ok((await importCourse()).ok())
@@ -175,12 +199,13 @@ export async function checkRecordings(chromium, browser, base, check) {
     await check('分段回放由 PKU Art 下载解密，传入转写的文件与原视频一致', async () => {
       hls = '第一讲'
       await catalog.getByRole('searchbox').fill('')
-      const upload = page.waitForRequest(req => req.url() === base+'/api/speech/media' && req.method() === 'POST')
-      const saved = page.waitForRequest(req => req.url() === base+'/api/replays' && req.method() === 'POST')
-      const tab = await selectLesson()
+      const posted = path => page.waitForRequest(req => req.url() === base+path && req.method() === 'POST')
+      const [upload, saved, tab] = await Promise.all([
+        posted('/api/speech/media'), posted('/api/replays'), selectLesson(),
+      ])
       await expect(catalog.locator('article').filter({hasText:hls})).toContainText('已有摘要', {timeout:35000})
-      assert.deepEqual((await upload).postDataBuffer(), ts)
-      assert.doesNotMatch((await saved).postData(), /sign=|m3u8|https:/)
+      assert.deepEqual(upload.postDataBuffer(), ts)
+      assert.doesNotMatch(saved.postData(), /sign=|m3u8|https:/)
       assert.ok(tab.isClosed())
       assert.equal(await replayCount(), 2)
       assert.deepEqual(errors, [])

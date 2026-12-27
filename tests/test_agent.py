@@ -21,23 +21,34 @@ from tools.keji_agent import GUIDE, TOOLS, command, dispatch, channel_events
 
 
 class NativeToolTests(unittest.TestCase):
-    def assert_client_defaults(self, cmd):
-        overrides = {'--tools', '--disallowedTools', '--strict-mcp-config', '--setting-sources',
-                     '--permission-mode', '--ignore-user-config', '--disable', '--sandbox',
-                     '--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox'}
-        self.assertFalse(overrides.intersection(cmd))
-        self.assertFalse(any(arg.startswith('web_search=') or '.enabled_tools=' in arg for arg in cmd))
+    def assert_restricted(self, cmd, provider):
+        self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', cmd)
+        self.assertNotIn('--dangerously-skip-permissions', cmd)
+        if provider == 'codex':
+            self.assertIn('--ignore-user-config', cmd)
+            self.assertIn('--no-subagents', cmd)
+            self.assertEqual(cmd[cmd.index('--sandbox') + 1], 'read-only')
+            self.assertEqual(cmd[cmd.index('--web-search') + 1], 'disabled')
+            disabled = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == '--disable'}
+            self.assertTrue({'shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks',
+                             'computer_use', 'code_mode', 'multi_agent', 'multi_agent_v2',
+                             'view_image', 'image_generation', 'goals'} <= disabled)
+        else:
+            self.assertEqual(cmd[cmd.index('--tools') + 1], '')
+            self.assertIn('--strict-mcp-config', cmd)
+            self.assertEqual(cmd[cmd.index('--setting-sources') + 1], '')
+            self.assertEqual(cmd[cmd.index('--permission-mode') + 1], 'dontAsk')
+            self.assertTrue(json.loads(cmd[cmd.index('--settings') + 1])['disableAllHooks'])
 
-    def test_course_agent_adds_keji_without_replacing_client_tools(self):
-        self.assertNotIn('只调用 keji MCP 工具', GUIDE)
+    def test_course_agent_only_registers_keji_tools(self):
         for provider in ('codex', 'claude', 'claude-cogai'):
             for background in (True, False):
                 with self.subTest(provider=provider, background=background):
                     cmd = command(provider, 8765, background)
-                    self.assert_client_defaults(cmd)
+                    self.assert_restricted(cmd, provider)
                     if provider == 'codex':
                         settings = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == '-c']
-                        self.assertTrue(settings)
+                        self.assertIn('mcp_servers.keji.enabled_tools=' + json.dumps(list(TOOLS)), settings)
                         self.assertTrue(all(s.startswith('mcp_servers.keji.') for s in settings))
                         self.assertEqual(cmd[-1], '-')
                     else:
@@ -45,7 +56,7 @@ class NativeToolTests(unittest.TestCase):
                         self.assertEqual(set(allowed), {'mcp__keji__' + name for name in TOOLS})
                         self.assertIn(GUIDE, cmd)
 
-    def test_replay_uses_native_defaults_and_keeps_summary_contract(self):
+    def test_replay_disables_tools_and_keeps_summary_contract(self):
         from server.ai_services import NativeSummary
         replay = {'cues': [{'id': 'c00001', 'text': '样例字幕'}]}
         for provider in ('codex', 'claude', 'claude-cogai'):
@@ -54,13 +65,14 @@ class NativeToolTests(unittest.TestCase):
                 run.return_value.stdout = b'{"chapters":[]}'
                 self.assertEqual(NativeSummary(provider, 'profile').summarize(replay), {'chapters': []})
                 cmd = run.call_args.args[0]
-                self.assert_client_defaults(cmd)
+                self.assert_restricted(cmd, provider)
                 self.assertEqual(cmd[0], 'client')
                 self.assertIn('exec' if provider == 'codex' else '-p', cmd)
                 prompt = run.call_args.kwargs['input'].decode()
                 self.assertIn('cueIds', prompt)
-                self.assertIn('可使用客户端提供的工具', prompt)
-                self.assertNotIn('不执行工具', prompt)
+                self.assertIn('不执行工具', prompt)
+                self.assertNotIn('--mcp-config', cmd)
+                self.assertNotIn('-c', cmd)
 
 
 class AgentTests(unittest.TestCase):
@@ -399,6 +411,37 @@ class AgentTests(unittest.TestCase):
             removed = delete_account_data(db, self.uid)
             self.assertEqual(removed['study_items'], 1)
             self.assertEqual(removed['study_attempts'], 2)
+
+    def test_first_sync_of_requirements_invalidates_old_and_pending_drafts(self):
+        source = dict(title='作业页', url='https://example.org/one/new')
+        bundle = dict(course=dict(id='one', name='one'), materials=[],
+                      deadlines=[dict(title='实验', due='2026-12-28T12:00:00+08:00', source=source)])
+        self.repo.save_import(self.uid, CourseImport.parse(bundle))
+        record = self.repo.catalog(self.uid)['deadlines'][0]['id']
+
+        def begin():
+            turn = self.start_study('draft', record)
+            self.native('list_assignments', turn=turn)
+            return turn
+
+        self.native('publish_answer', turn=begin(), answer='初稿 [S1]')
+        item = self.study_call()['items'][0]['id']
+        self.assertTrue(self.study_call(item)['current'])
+        pending = begin()
+        bundle['materials'] = [dict(title='实验', category='作业要求', content='附实验报告', source=source)]
+        self.repo.save_import(self.uid, CourseImport.parse(bundle))
+        self.assertFalse(self.study_call(item)['current'])
+        self.study_call(item, dict(action='confirm'), 409)
+        self.study_call(item, dict(action='edit', content='旧稿 [S1]'), 409)
+        self.native('publish_answer', 400, turn=pending, answer='旧稿 [S1]')
+        self.assertEqual(len(self.study_call()['items']), 1)
+        self.assertIsNone(self.study_call(item)['confirmedAt'])
+        self.web('cancel', turn=pending)
+        self.native('publish_answer', turn=begin(), answer='补充实验报告 [S1]')
+        fresh = next(row['id'] for row in self.study_call()['items'] if row['id'] != item)
+        self.assertTrue(self.study_call(fresh)['current'])
+        self.study_call(fresh, dict(action='confirm'))
+        self.assertIsNotNone(self.study_call(fresh)['confirmedAt'])
 
     def test_synced_requirements_changing_invalidates_the_matching_draft(self):
         source = dict(title='作业页', url='https://example.org/one/task')
