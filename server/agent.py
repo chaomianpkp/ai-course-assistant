@@ -109,7 +109,7 @@ class CourseAgent:
         study = action in ('generate', 'study-status', 'study-cancel')
         # A single background generation per login, isolated from the interactive chat.
         sid = (digest_token(session), study)
-        options = local_agent.profiles(self.repo.path, uid)
+        options = {} if self.services.shared else local_agent.profiles(self.repo.path, uid)
         active = self.services.current(uid)
         available = {'available': list(options)} if options else {}
         if active:

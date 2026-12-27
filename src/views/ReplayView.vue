@@ -306,7 +306,7 @@ onUnmounted(() => { disposed = true; generation++; versionRequest++; clearTimeou
     <p v-if="error" class="note block" role="alert">{{ error }}</p>
     <button v-if="error && !selected && selectedId" class="ghost" :disabled="detailLoading" @click="refreshDetail(true)">重试读取回放</button>
     <p v-if="message" class="note ok" role="status">{{ message }}</p>
-    <RecordingCatalog :capabilities="capabilities" :disabled="editing || busy || checkingCapabilities"
+    <RecordingCatalog v-if="!data.user?.shared" :capabilities="capabilities" :disabled="editing || busy || checkingCapabilities"
       @open="openDetail" />
     <div :inert="recordingBusy">
     <p v-if="data.loaded && !hasCatalog" class="catalog-help">找不到教学网回放？<button class="cite" :disabled="editing" @click="push('/materials?import=1')">同步课堂实录目录 →</button></p>

@@ -174,7 +174,8 @@ function save() {
         <button v-if="!data.courses.length" class="text-btn" @click="open=false;push('/materials?import=1')">先导入课程 →</button>
         <p v-if="room.selected">当前使用 <strong>{{ providers[room.selected] }}</strong></p>
         <button type="button" class="text-btn" @click="open=false;push('/settings/ai')">AI 服务设置 →</button>
-        <p v-if="needsChoice">已检测到本机配置。请先在 AI 服务设置里选择当前服务。</p>
+        <p v-if="data.user?.shared && !room.selected">服务器暂未配置 AI，请联系管理员。</p>
+        <p v-else-if="needsChoice">已检测到本机配置。请先在 AI 服务设置里选择当前服务。</p>
         <template v-else>
         <label v-if="!room.selected">原生客户端<select v-model="provider" :disabled="busy">
           <option v-for="key in ['codex','claude','claude-cogai']" :key="key" :value="key">{{ providers[key] }}{{ room.available?.includes(key) ? ' · 可一键连接' : '' }}</option>
@@ -185,7 +186,7 @@ function save() {
         <button v-if="canLaunch" class="primary" :disabled="!course || busy" @click="sync('launch')">{{ busy ? '正在检查登录…' : '一键连接 ' + providers[provider] }}</button>
         <button v-if="provider !== 'api'" :class="canLaunch ? 'text-btn' : 'primary'" :disabled="!course || busy" @click="sync('pair')">{{ canLaunch ? '改用终端配对' : '生成一次性配对码' }}</button>
         </template>
-        <p>课迹检索工具只读取所选课程。<span v-if="provider !== 'api'">本机客户端已禁用命令执行。</span>连接持续 1 小时，随时可以断开。</p>
+        <p>课迹检索工具只读取所选课程。<span v-if="!data.user?.shared && provider !== 'api'">本机客户端已禁用命令执行。</span>连接持续 1 小时，随时可以断开。</p>
       </section>
       <template v-else>
         <div class="connection">
